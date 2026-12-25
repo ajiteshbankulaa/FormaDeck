@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "id": "cozy-matcha-lofi",
+  "name": "Matcha Lo-Fi Companion",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "format": {
+    "type": "clawd_theme",
+    "manifest_path": "avatars/matcha/theme.json",
+    "palette_variant": "default"
+  },
+  "states": [
+    "idle",
+    "thinking",
+    "working",
+    "success",
+    "error",
+    "waiting_approval",
+    "sleeping"
+  ],
+  "hit_box": {
+    "width": 64,
+    "height": 64,
+    "anchor_x": 0.5,
+    "anchor_y": 1.0
+  },
+  "integrity": {
+    "sha256": "892d526270c1df28645bef4f6d81383817c311278903ff75f9906cb0bbcc5269",
+    "signature_ed25519": null
+  }
+}

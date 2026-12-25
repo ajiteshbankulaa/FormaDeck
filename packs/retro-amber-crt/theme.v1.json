@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0.0",
+  "id": "retro-amber-crt",
+  "name": "Retro Amber CRT",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "capability_tier": "L1_THEME",
+  "appearance": "dark",
+  "tokens": {
+    "background": "#120b00",
+    "surface": "#1b1100",
+    "surface_elevated": "#261800",
+    "foreground": "#ffb000",
+    "muted_foreground": "#b37700",
+    "border": "#4a2f00",
+    "accent": "#ffcc55",
+    "accent_foreground": "#120b00",
+    "success": "#9bd35a",
+    "warning": "#ffd166",
+    "danger": "#ff5b3d",
+    "info": "#ffd166",
+    "selection": "#ffb00033",
+    "cursor": "#ffcc55",
+    "ansi": [
+      "#120b00",
+      "#ff5b3d",
+      "#9bd35a",
+      "#ffd166",
+      "#ffb000",
+      "#e0a35c",
+      "#ffcc55",
+      "#ffe6b3",
+      "#6b4a1f",
+      "#ff7a5c",
+      "#b6e87a",
+      "#ffe08a",
+      "#ffc266",
+      "#f2bd7a",
+      "#ffe08a",
+      "#fff5e0"
+    ]
+  },
+  "typography": {
+    "ui_family": "VT323",
+    "mono_family": "Share Tech Mono",
+    "ui_size_px": 15,
+    "mono_size_px": 14,
+    "line_height": 1.4,
+    "ligatures": false
+  },
+  "shaders": [
+    {
+      "name": "crt-scanlines",
+      "kind": "custom_glsl",
+      "enabled": true,
+      "entry_path": "shaders/scanlines.frag",
+      "uniforms": {
+        "intensity": 0.35,
+        "line_count": 240.0
+      }
+    }
+  ],
+  "wallpaper": {
+    "kind": "gradient",
+    "source": "linear-gradient(180deg, #120b00 0%, #2a1600 55%, #ffb000 100%)",
+    "opacity": 0.9,
+    "blur_px": 0,
+    "fit": "cover"
+  },
+  "ergonomics": {
+    "editor": {
+      "tab_width": 4,
+      "cursor_style": "line",
+      "minimap": false,
+      "wrap_lines": false,
+      "padding_px": 14
+    },
+    "terminal": {
+      "cursor_blink": true,
+      "cursor_style": "bar",
+      "opacity": 0.94,
+      "padding_x_px": 12,
+      "padding_y_px": 10,
+      "scrollback_lines": 20000
+    },
+    "chat": {
+      "density": "comfortable",
+      "bubble_style": "bordered",
+      "show_avatars": true,
+      "code_block_theme": "retro-amber-crt"
+    }
+  },
+  "companion": {
+    "avatar_id": "retro-amber-crt",
+    "anchor": "bottom_right",
+    "scale": 1.1,
+    "opacity": 0.95,
+    "click_through": false,
+    "react_to_events": true,
+    "muted": false
+  }
+}
