@@ -1,6 +1,7 @@
 //! Strict shader validator: allowlisted fragment-only GLSL/HLSL, under 16 KiB, no `#include`.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use crate::error::{AssetsError, AssetsResult};
@@ -149,6 +150,12 @@ pub fn validate_shader(source: &str, path: &str) -> AssetsResult<ShaderLanguage>
     {
         return Err(rejected(path, "shader source contains control characters"));
     }
+    if source.contains("\\\n") || source.contains("\\\r\n") {
+        return Err(rejected(
+            path,
+            "line continuations (backslash-newline) are not allowed in shaders",
+        ));
+    }
     let language = shader_language_for_path(path).ok_or_else(|| {
         rejected(
             path,
@@ -225,15 +232,24 @@ pub fn validate_shader_bytes(bytes: &[u8], path: &str) -> AssetsResult<ShaderLan
     validate_shader(source, path)
 }
 
-/// Read and validate a shader file without reading more than 16 KiB from disk.
+/// Read and validate a regular, non-symlink shader file without reading more than 16 KiB.
 pub fn validate_shader_file(path: &Path) -> AssetsResult<ShaderLanguage> {
     let display = path.display().to_string();
-    let metadata = fs::metadata(path).map_err(|e| {
+    let metadata = fs::symlink_metadata(path).map_err(|e| {
         rejected(
             &display,
             format!("cannot read shader metadata: {e}"),
         )
     })?;
+    if metadata.file_type().is_symlink() {
+        return Err(rejected(
+            &display,
+            "shader must be a regular file, not a symlink",
+        ));
+    }
+    if !metadata.file_type().is_file() {
+        return Err(rejected(&display, "shader path is not a regular file"));
+    }
     if metadata.len() >= MAX_SHADER_BYTES as u64 {
         return Err(rejected(
             &display,
@@ -243,7 +259,14 @@ pub fn validate_shader_file(path: &Path) -> AssetsResult<ShaderLanguage> {
             ),
         ));
     }
-    let bytes = fs::read(path).map_err(|e| rejected(&display, format!("cannot read shader: {e}")))?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_SHADER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| ())
+        })
+        .map_err(|e| rejected(&display, format!("cannot read shader: {e}")))?;
     validate_shader_bytes(&bytes, &display)
 }
 
@@ -486,4 +509,26 @@ fn contains_glsl_main(src: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_line_continuation_and_spliced_include_bypasses() {
+        let valid = "#version 330 core\nvoid main() {}\n";
+        assert!(validate_shader(valid, "ok.frag").is_ok());
+        for bad in [
+            "#version 330 core\n#inc\\\nlude \"evil.glsl\"\nvoid main() {}\n",
+            "#version 330 core\n#\\\ninclude \"evil.glsl\"\nvoid main() {}\n",
+            "#version 330 core\nvoid main() { gl_Posi\\\ntion = vec4(0.0); }\n",
+            "#version 330 core\r\n#inc\\\r\nlude \"evil.glsl\"\r\nvoid main() {}\r\n",
+        ] {
+            assert!(
+                validate_shader(bad, "evil.frag").is_err(),
+                "shader must be rejected: {bad:?}"
+            );
+        }
+    }
 }

@@ -75,7 +75,10 @@ pub fn is_windows_reserved(component: &str) -> bool {
         .unwrap_or("")
         .trim_end_matches(' ')
         .to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$") {
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) {
         return true;
     }
     let bytes = stem.as_bytes();
@@ -83,4 +86,30 @@ pub fn is_windows_reserved(component: &str) -> bool {
         return bytes[3].is_ascii_digit() && bytes[3] != b'0';
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_windows_console_device_names() {
+        for name in [
+            "CONIN$",
+            "conin$",
+            "CONOUT$",
+            "CONOUT$.txt",
+            "CON",
+            "nul.log",
+            "COM1",
+            "lpt9.json",
+        ] {
+            assert!(is_windows_reserved(name), "{name} must be reserved");
+            assert!(ensure_safe_relative_path(&format!("dir/{name}")).is_err());
+        }
+        assert!(ensure_bare_filename("CONIN$").is_err());
+        assert!(!is_windows_reserved("CONIN"));
+        assert!(!is_windows_reserved("COM0"));
+        assert!(!is_windows_reserved("console.txt"));
+    }
 }

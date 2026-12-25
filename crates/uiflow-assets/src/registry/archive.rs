@@ -21,8 +21,10 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 512;
 /// File extensions rejected anywhere in an archive (case-insensitive).
 /// Covers executable scripts, native libraries, bytecode, and shortcut formats.
 pub const FORBIDDEN_EXTENSIONS: &[&str] = &[
-    "sh", "ps1", "bat", "exe", "dll", "so", "dylib", "js", "py", "wasm", "cmd", "com", "scr", "msi",
-    "vbs", "jse", "wsf", "jar", "lnk",
+    "sh", "ps1", "psm1", "psd1", "bat", "exe", "dll", "so", "dylib", "sys", "drv", "ocx",
+    "js", "mjs", "cjs", "py", "rb", "pl", "pm", "php", "lua", "tcl", "wasm", "cmd", "com",
+    "scr", "msi", "msc", "cpl", "vbs", "vbe", "jse", "wsf", "hta", "pif", "scf", "reg", "inf",
+    "jar", "lnk", "url", "desktop", "appimage", "apk", "deb", "rpm", "dmg", "pkg",
 ];
 
 fn archive_error(reason: impl Into<String>) -> AssetsError {
@@ -81,14 +83,28 @@ pub struct ExtractionReport {
 }
 
 /// True when the final path component carries a forbidden executable/script extension.
+///
+/// Also rejects versioned shared objects such as `libevil.so.1`.
 pub fn has_forbidden_extension(name: &str) -> bool {
     let final_component = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let lower = final_component.to_ascii_lowercase();
     let trimmed = lower.trim_end_matches('.');
-    match trimmed.rsplit_once('.') {
-        Some((_, ext)) if !ext.is_empty() => FORBIDDEN_EXTENSIONS.contains(&ext),
-        _ => false,
+    if let Some((_, ext)) = trimmed.rsplit_once('.') {
+        if !ext.is_empty() && FORBIDDEN_EXTENSIONS.contains(&ext) {
+            return true;
+        }
     }
+    if let Some((stem, version)) = trimmed.rsplit_once(".so.") {
+        if !stem.is_empty()
+            && !version.is_empty()
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn validate_entry_path(name: &str, is_dir: bool) -> AssetsResult<PathBuf> {
@@ -154,6 +170,7 @@ fn validate_archive(
             .map_err(|e| archive_error(format!("cannot read ZIP entry {index}: {e}")))?;
         let raw_name = file.name().to_string();
         let is_dir = file.is_dir();
+        let mut file = file;
         if file.encrypted() {
             return Err(AssetsError::ForbiddenFile {
                 path: raw_name,
@@ -180,6 +197,12 @@ fn validate_archive(
                     reason: "special file types (devices, sockets, FIFOs) are not allowed".to_string(),
                 });
             }
+            if !is_dir && file_type == 0o100000 && mode & 0o111 != 0 {
+                return Err(AssetsError::ForbiddenFile {
+                    path: raw_name,
+                    reason: "executable file permissions are not allowed in packages".to_string(),
+                });
+            }
         }
         let path = validate_entry_path(&raw_name, is_dir)?;
         let display = path
@@ -192,6 +215,25 @@ fn validate_archive(
                 path: display,
                 reason: "executable and script file extensions are not allowed in packages".to_string(),
             });
+        }
+        if !is_dir {
+            let mut prefix = [0u8; 2];
+            let mut read = 0usize;
+            while read < prefix.len() {
+                let n = file.read(&mut prefix[read..]).map_err(|e| {
+                    archive_error(format!("cannot read ZIP entry '{display}': {e}"))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            if read == prefix.len() && &prefix == b"#!" {
+                return Err(AssetsError::ForbiddenFile {
+                    path: display,
+                    reason: "script shebang files are not allowed in packages".to_string(),
+                });
+            }
         }
         let size = file.size();
         if !is_dir {

@@ -567,6 +567,17 @@ fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
+/// True when a URL path segment is a dot-segment or hides slashes/backslashes
+/// behind percent-encoding (case-insensitive, for example `%2E%2E`, `.%2e`, `..%2f`).
+fn segment_is_unsafe_dot(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    if lower == "." || lower == ".." || lower.contains("%2f") || lower.contains("%5c") {
+        return true;
+    }
+    let decoded = lower.replace("%2e", ".");
+    decoded == "." || decoded == ".."
+}
+
 /// Resolve an absolute or index-relative download URL against `base_url`.
 pub(crate) fn resolve_url(base_url: &str, candidate: &str) -> AssetsResult<String> {
     let candidate = candidate.trim();
@@ -575,9 +586,7 @@ pub(crate) fn resolve_url(base_url: &str, candidate: &str) -> AssetsResult<Strin
     }
     if candidate.contains('\\')
         || candidate.chars().any(char::is_control)
-        || candidate
-            .split('/')
-            .any(|part| part == "." || part == ".." || part == ".%2e" || part == "%2e%2e")
+        || candidate.split('/').any(segment_is_unsafe_dot)
     {
         return Err(registry_error(format!(
             "unsafe download URL '{candidate}'"
@@ -596,17 +605,9 @@ pub(crate) fn resolve_url(base_url: &str, candidate: &str) -> AssetsResult<Strin
         return Err(registry_error("registry base_url is empty"));
     }
     if candidate.starts_with('/') {
-        if candidate.split('/').any(|part| part == "..") {
-            return Err(registry_error(format!(
-                "unsafe relative URL '{candidate}'"
-            )));
-        }
         Ok(format!("{base}{candidate}"))
     } else {
-        if candidate
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        {
+        if candidate.split('/').any(|part| part.is_empty()) {
             return Err(registry_error(format!(
                 "unsafe relative URL '{candidate}'"
             )));
@@ -886,5 +887,42 @@ impl RegistryHub {
             AssetsError::NotFound(format!("registry '{registry_id}' is not registered"))
         })?;
         client.download_and_extract(package, dest_dir).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_url_rejects_encoded_traversal_in_any_case() {
+        for bad in [
+            "https://registry.example/packages/%2E%2E/evil.zip",
+            "https://registry.example/packages/.%2e/evil.zip",
+            "https://registry.example/packages/%2e./evil.zip",
+            "packages/%2E%2E/evil.zip",
+            "packages/..%2fevil.zip",
+            "packages/..%5cevil.zip",
+            "/packages/%2E%2E/evil.zip",
+        ] {
+            assert!(
+                resolve_url("https://registry.example/root", bad).is_err(),
+                "url '{bad}' must be rejected"
+            );
+        }
+        assert_eq!(
+            resolve_url("https://registry.example/root", "packages/pkg.zip").expect("relative"),
+            "https://registry.example/root/packages/pkg.zip"
+        );
+        assert_eq!(
+            resolve_url("https://registry.example/root", "/packages/pkg.zip").expect("absolute path"),
+            "https://registry.example/root/packages/pkg.zip"
+        );
+        assert_eq!(
+            resolve_url("https://registry.example/root", "https://cdn.example/pkg.zip")
+                .expect("absolute url"),
+            "https://cdn.example/pkg.zip"
+        );
+        assert!(resolve_url("https://registry.example/root", "//evil.example/pkg.zip").is_err());
     }
 }

@@ -150,7 +150,14 @@ fn write_private_file(path: &Path, content: &str) -> CoreResult<()> {
 }
 
 /// Verify an `Authorization: Bearer <token>` header in constant time.
+///
+/// An empty expected token never authorizes a request, so routers built with a
+/// missing token fail closed instead of accepting `Authorization: Bearer `.
 pub fn bearer_authorized(headers: &HeaderMap, expected: &str) -> bool {
+    let expected = expected.trim();
+    if expected.is_empty() {
+        return false;
+    }
     let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -163,7 +170,67 @@ pub fn bearer_authorized(headers: &HeaderMap, expected: &str) -> bool {
     else {
         return false;
     };
-    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+    constant_time_eq(token.as_bytes(), expected.as_bytes())
+}
+
+/// True when a `Host` header value names a loopback authority.
+pub(crate) fn is_loopback_host(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.contains(['/', '\\', '@', ' ', '\t']) {
+        return false;
+    }
+    if value == "::1" {
+        return true;
+    }
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        let Some((inside, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        inside
+    } else if let Some((host, port)) = value.rsplit_once(':') {
+        if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        host
+    } else {
+        value
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+/// Reject requests whose `Host` header is not a loopback authority (DNS-rebinding
+/// defense for the loopback control plane). Missing `Host` headers are left to the
+/// HTTP layer to reject on HTTP/1.1.
+pub(crate) async fn require_loopback_host(
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if let Some(host) = request.headers().get(header::HOST) {
+        let allowed = host.to_str().map(is_loopback_host).unwrap_or(false);
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "forbidden_host",
+                    "message": "Host header must name a loopback address"
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// Standard 401 JSON response for missing/invalid bearer tokens.
@@ -215,6 +282,7 @@ pub fn build_event_router(bus: EventBus, token: &str, max_body_bytes: usize) -> 
     Router::new()
         .route("/health", get(health_handler))
         .merge(protected)
+        .layer(middleware::from_fn(require_loopback_host))
 }
 
 async fn v1_event_handler(State(state): State<EventRouterState>, body: Bytes) -> Response {
@@ -475,6 +543,55 @@ impl EventServerHandle {
         }
         if let Some(join) = self.join.take() {
             let _ = join.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn bearer_authorized_rejects_empty_tokens_and_empty_expected() {
+        let mut empty_bearer = HeaderMap::new();
+        empty_bearer.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert!(!bearer_authorized(&empty_bearer, ""));
+        assert!(!bearer_authorized(&empty_bearer, "   "));
+        assert!(!bearer_authorized(&empty_bearer, "secret-token"));
+
+        let mut valid = HeaderMap::new();
+        valid.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer secret-token"));
+        assert!(bearer_authorized(&valid, "secret-token"));
+        assert!(!bearer_authorized(&valid, ""));
+        assert!(!bearer_authorized(&valid, "   "));
+        assert!(!bearer_authorized(&valid, "other-token"));
+    }
+
+    #[test]
+    fn loopback_host_validation_allows_only_local_authorities() {
+        for ok in [
+            "127.0.0.1:17777",
+            "localhost:17777",
+            "LOCALHOST",
+            "[::1]:17777",
+            "[::1]",
+            "127.0.0.1",
+        ] {
+            assert!(is_loopback_host(ok), "{ok} should be allowed");
+        }
+        for bad in [
+            "evil.example",
+            "evil.example:17777",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example:80",
+            "evil.example@localhost",
+            "localhost:abc",
+            "localhost:",
+            "[::2]:17777",
+            "",
+        ] {
+            assert!(!is_loopback_host(bad), "{bad} should be rejected");
         }
     }
 }

@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 use uiflow_core::{CoreError, CoreResult};
 
 use crate::events::server::{
-    bearer_authorized, build_event_router, load_or_create_token, unauthorized_response,
-    MAX_EVENT_BODY_BYTES,
+    bearer_authorized, build_event_router, load_or_create_token, require_loopback_host,
+    unauthorized_response, MAX_EVENT_BODY_BYTES,
 };
 use crate::mcp::server::{http_router as mcp_http_router, McpServer};
 use crate::mcp::state::ControlPlane;
@@ -81,6 +81,7 @@ pub fn build_control_router(
         .merge(event_router)
         .merge(mcp_router)
         .merge(local)
+        .layer(middleware::from_fn(require_loopback_host))
 }
 
 fn bad_request(message: String) -> Response {

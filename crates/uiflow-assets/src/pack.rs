@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -35,20 +36,52 @@ pub fn bundled_packs_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packs")
 }
 
-pub(crate) fn read_manifest_file<T: DeserializeOwned>(path: &Path, label: &str) -> AssetsResult<T> {
-    let metadata = fs::metadata(path).map_err(|e| {
-        AssetsError::NotFound(format!(
-            "{label} at '{}' cannot be read: {e}",
-            path.display()
-        ))
-    })?;
-    if metadata.len() > MAX_MANIFEST_BYTES {
+/// Read a regular, non-symlink file under a hard byte cap.
+///
+/// Symlinks and special files (devices, FIFOs, sockets) are rejected before
+/// opening, and the read is capped so a file that grows after the metadata
+/// check cannot exhaust memory.
+pub(crate) fn read_bounded_file(
+    path: &Path,
+    max_bytes: u64,
+    description: &str,
+) -> AssetsResult<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+    if metadata.file_type().is_symlink() {
+        return Err(AssetsError::ForbiddenFile {
+            path: description.to_string(),
+            reason: "symlinks are not allowed in packs".to_string(),
+        });
+    }
+    if !metadata.file_type().is_file() {
+        return Err(AssetsError::NotFound(format!(
+            "{description} is not a regular file"
+        )));
+    }
+    if metadata.len() > max_bytes {
         return Err(AssetsError::LimitExceeded(format!(
-            "{label} is {} bytes, above the {MAX_MANIFEST_BYTES} byte manifest limit",
+            "{description} is {} bytes, above the {max_bytes} byte limit",
             metadata.len()
         )));
     }
-    let bytes = fs::read(path)?;
+    let file = fs::File::open(path)
+        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AssetsError::LimitExceeded(format!(
+            "{description} grew past the {max_bytes} byte limit while reading"
+        )));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_manifest_file<T: DeserializeOwned>(path: &Path, label: &str) -> AssetsResult<T> {
+    let description = format!("{label} at '{}'", path.display());
+    let bytes = read_bounded_file(path, MAX_MANIFEST_BYTES, &description)?;
     serde_json::from_slice(&bytes).map_err(|e| {
         AssetsError::InvalidManifest(format!("invalid {label} at '{}': {e}", path.display()))
     })
@@ -252,16 +285,8 @@ fn validate_cross_references(
 }
 
 fn read_limited_file(path: &Path, max_bytes: u64, label: &str) -> AssetsResult<Vec<u8>> {
-    let metadata = fs::metadata(path).map_err(|e| {
-        AssetsError::NotFound(format!("asset '{label}' cannot be read: {e}"))
-    })?;
-    if metadata.len() > max_bytes {
-        return Err(AssetsError::LimitExceeded(format!(
-            "asset '{label}' is {} bytes, above the {max_bytes} byte limit",
-            metadata.len()
-        )));
-    }
-    Ok(fs::read(path)?)
+    let description = format!("asset '{label}'");
+    read_bounded_file(path, max_bytes, &description)
 }
 
 fn walk_pack_files(dir: &Path, prefix: &Path, out: &mut Vec<(String, u64)>) -> AssetsResult<()> {
