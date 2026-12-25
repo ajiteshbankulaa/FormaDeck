@@ -1,0 +1,98 @@
+{
+  // Personal Claude Code settings - keep my hooks!
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "model": "claude-sonnet-5",
+  "theme": "formadeck-obsidian-slate",
+  "permissions": {
+    "allow": ["Bash(npm run lint)", "Read(~/.zshrc)"]
+  },
+  "statusLine": {
+    "command": "~/.claude/uiflow-statusline.sh",
+    "padding": 1,
+    "type": "command"
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/remember.sh" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: claude-code\" -H \"X-FormaDeck-Hook: UserPromptSubmit\" --data-binary @- || true",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        // Never let rm run unattended
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/block-rm.sh" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: claude-code\" -H \"X-FormaDeck-Hook: PreToolUse\" --data-binary @- || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|Write",
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/notify-permission.sh" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: claude-code\" -H \"X-FormaDeck-Hook: PermissionRequest\" --data-binary @- || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "npx prettier --write --ignore-unknown \"$CLAUDE_FILE_PATH\"" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: claude-code\" -H \"X-FormaDeck-Hook: PostToolUse\" --data-binary @- || true",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/ding.sh" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: claude-code\" -H \"X-FormaDeck-Hook: Stop\" --data-binary @- || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  // Gemini CLI user settings - keep my hooks and custom themes!
+  "general": {
+    "vimMode": true
+  },
+  "ui": {
+    "theme": "GitHub",
+    "customThemes": {
+      "MyCustomTheme": {
+        "name": "MyCustomTheme",
+        "type": "custom",
+        "background": { "primary": "#181818" },
+        "text": { "primary": "#f0f0f0", "secondary": "#a0a0a0" }
+      }
+    }
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          {
+            "name": "secret-scanner",
+            "type": "command",
+            "command": "$GEMINI_PROJECT_DIR/.gemini/hooks/block-secrets.sh"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "format-after-edit",
+            "type": "command",
+            "command": "npx prettier --write ."
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "name": "bye",
+            "type": "command",
+            "command": "~/.gemini/hooks/goodbye.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
