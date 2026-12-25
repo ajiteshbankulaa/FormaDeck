@@ -2,54 +2,50 @@ use std::path::Path;
 
 use uiflow_core::{AvatarFrame, AvatarManifest, AvatarRenderer, AvatarState, CoreResult};
 
-/// Stub software RGBA renderer (`softbuffer`) to be expanded by Agent F (`wave1/agent-f-overlay`).
-#[derive(Debug)]
-pub struct SoftwareAvatarRenderer {
-    state: AvatarState,
-    width: u32,
-    height: u32,
-}
+use crate::renderers::{RendererDispatch, RendererKind};
 
-impl Default for SoftwareAvatarRenderer {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Software RGBA renderer (`softbuffer`-compatible) routing every Avatar
+/// Model Hub format through the modular [`crate::renderers`] dispatch.
+#[derive(Debug, Default)]
+pub struct SoftwareAvatarRenderer {
+    dispatch: RendererDispatch,
 }
 
 impl SoftwareAvatarRenderer {
     pub fn new() -> Self {
         Self {
-            state: AvatarState::Idle,
-            width: 1,
-            height: 1,
+            dispatch: RendererDispatch::new(),
         }
+    }
+
+    /// Load a manifest and return which modular renderer was selected.
+    pub fn load_manifest(
+        &mut self,
+        manifest: &AvatarManifest,
+        asset_root: &Path,
+    ) -> CoreResult<RendererKind> {
+        self.dispatch.load_manifest(manifest, asset_root)
+    }
+
+    pub fn renderer_kind(&self) -> Option<RendererKind> {
+        self.dispatch.kind()
     }
 }
 
 impl AvatarRenderer for SoftwareAvatarRenderer {
     fn supported_format(&self) -> &str {
-        "sprite_sheet_8x9"
+        self.dispatch.supported_format()
     }
 
-    fn load(&mut self, manifest: &AvatarManifest, _asset_root: &Path) -> CoreResult<()> {
-        self.width = manifest.hit_box.width.max(1);
-        self.height = manifest.hit_box.height.max(1);
-        Ok(())
+    fn load(&mut self, manifest: &AvatarManifest, asset_root: &Path) -> CoreResult<()> {
+        self.dispatch.load(manifest, asset_root)
     }
 
     fn set_state(&mut self, state: AvatarState) -> CoreResult<()> {
-        self.state = state;
-        Ok(())
+        self.dispatch.set_state(state)
     }
 
     fn next_frame(&mut self, delta_ms: u32) -> CoreResult<AvatarFrame> {
-        let len = (self.width as usize) * (self.height as usize) * 4;
-        let _ = self.state;
-        Ok(AvatarFrame {
-            width: self.width,
-            height: self.height,
-            rgba_pixels: vec![0u8; len],
-            duration_ms: delta_ms.max(16),
-        })
+        self.dispatch.next_frame(delta_ms)
     }
 }

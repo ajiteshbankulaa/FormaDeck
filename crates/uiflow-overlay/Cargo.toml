@@ -6,6 +6,13 @@ license.workspace = true
 repository.workspace = true
 description = "FormaDeck transparent desktop companion overlay using winit and softbuffer (Agent F)."
 
+[features]
+default = []
+# Enables the velato-compatible vector backend surface for Lottie avatars.
+velato = []
+# Enables the wgpu pipeline slot metadata for 3D VRM/glTF avatars.
+vrm-wgpu = []
+
 [dependencies]
 uiflow-core.workspace = true
 winit.workspace = true
