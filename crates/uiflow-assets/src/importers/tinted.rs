@@ -302,8 +302,10 @@ fn build_tokens(system: TintedSystem, palette: &BTreeMap<String, String>) -> The
             get("base0E"),
             get("base0C"),
             get("base05"),
+            // Base16 has no dedicated bright colors: reuse the normal accents and
+            // reserve base03/base07 as bright black/bright white.
             get("base03"),
-            get("base09"),
+            get("base08"),
             get("base0B"),
             get("base0A"),
             get("base0D"),
@@ -311,6 +313,8 @@ fn build_tokens(system: TintedSystem, palette: &BTreeMap<String, String>) -> The
             get("base0C"),
             get("base07"),
         ],
+        // Base24 defines bright ANSI colors in base10..base17:
+        // bright black, red, green, yellow, blue, magenta, cyan, white.
         TintedSystem::Base24 => [
             get("base00"),
             get("base08"),
@@ -320,14 +324,14 @@ fn build_tokens(system: TintedSystem, palette: &BTreeMap<String, String>) -> The
             get("base0E"),
             get("base0C"),
             get("base05"),
-            get("base03"),
             get("base10"),
-            get("base13"),
+            get("base11"),
             get("base12"),
+            get("base13"),
+            get("base14"),
             get("base15"),
             get("base16"),
-            get("base14"),
-            get("base07"),
+            get("base17"),
         ],
     };
     ThemeTokens {

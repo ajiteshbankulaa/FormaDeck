@@ -753,21 +753,55 @@ fn inspect_svg(text: &str, path: &str, byte_len: usize) -> AssetsResult<MediaInf
     if lower.contains("<!entity") {
         return Err(invalid("SVG entity declarations are not allowed"));
     }
-    for token in ["<script", "javascript:", "<foreignobject", "<iframe", "<embed", "<object"] {
+    for token in [
+        "<script",
+        "javascript:",
+        "<foreignobject",
+        "<iframe",
+        "<embed",
+        "<object",
+        "<style",
+        "@import",
+        "expression(",
+    ] {
         if lower.contains(token) {
             return Err(invalid(&format!("SVG contains forbidden construct '{token}'")));
         }
     }
     let bytes = lower.as_bytes();
+    // Reject namespace-prefixed elements such as `<svg:script>`; plain `<svg>` and
+    // closing tags have no colon in their names.
+    for (idx, _) in lower.match_indices('<') {
+        let mut j = idx + 1;
+        if j < bytes.len() && bytes[j] == b'/' {
+            j += 1;
+        }
+        let start = j;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b':' | b'-' | b'_' | b'.'))
+        {
+            j += 1;
+        }
+        if lower[start..j].contains(':') {
+            return Err(invalid("namespaced SVG elements are not allowed"));
+        }
+    }
+    // Inline event handler attributes, tolerating XML whitespace before `=`.
     let mut search_from = 0usize;
     while let Some(found) = lower[search_from..].find("on") {
         let idx = search_from + found;
-        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let prev_ok = idx == 0
+            || !(bytes[idx - 1].is_ascii_alphanumeric()
+                || matches!(bytes[idx - 1], b'-' | b'_' | b'.'));
         let mut j = idx + 2;
         while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
             j += 1;
         }
-        if prev_ok && j > idx + 2 && bytes.get(j) == Some(&b'=') {
+        let mut k = j;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if prev_ok && j > idx + 2 && bytes.get(k) == Some(&b'=') {
             return Err(invalid("SVG contains inline event handler attributes"));
         }
         search_from = idx + 2;
@@ -790,14 +824,31 @@ fn inspect_svg(text: &str, path: &str, byte_len: usize) -> AssetsResult<MediaInf
                 || value.starts_with("https://")
                 || value.starts_with("//")
                 || value.starts_with("data:")
+                || value.starts_with("javascript:")
             {
                 return Err(invalid("SVG external or embedded resource references are not allowed"));
             }
             from = idx + prefix.len();
         }
     }
-    if lower.contains("url(http") || lower.contains("url(\"http") || lower.contains("url('http") {
-        return Err(invalid("SVG network url() references are not allowed"));
+    // CSS `url(...)` values: local fragment/paint references are fine, anything that
+    // points at a network or embedded resource is rejected (whitespace and quotes included).
+    let mut url_from = 0usize;
+    while let Some(found) = lower[url_from..].find("url(") {
+        let idx = url_from + found;
+        let rest = lower[idx + 4..]
+            .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
+        if rest.starts_with("http:")
+            || rest.starts_with("https:")
+            || rest.starts_with("//")
+            || rest.starts_with("data:")
+            || rest.starts_with("javascript:")
+            || rest.starts_with('\\')
+            || rest.starts_with("&#")
+        {
+            return Err(invalid("SVG network url() references are not allowed"));
+        }
+        url_from = idx + 4;
     }
     Ok(MediaInfo {
         kind: MediaKind::Svg,

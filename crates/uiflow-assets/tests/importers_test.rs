@@ -539,9 +539,13 @@ fn tinted_base16_and_base24_import_to_manifests() {
     assert_eq!(pack.tokens.danger, "#f38ba8");
     assert_eq!(pack.tokens.success, "#a6e3a1");
     assert_eq!(pack.tokens.foreground, "#cdd6f4");
-    assert_eq!(pack.tokens.ansi.len(), 16);
-    assert_eq!(pack.tokens.ansi[0], "#1e1e2e");
-    assert_eq!(pack.tokens.ansi[1], "#f38ba8");
+    assert_eq!(
+        pack.tokens.ansi,
+        [
+            "#1e1e2e", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#cba6f7", "#94e2d5", "#cdd6f4",
+            "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#cba6f7", "#94e2d5", "#b4befe",
+        ]
+    );
 
     let manifest = pack.to_manifest().expect("to_manifest");
     assert_eq!(manifest.id, "catppuccin-mocha");
@@ -572,6 +576,14 @@ fn tinted_base16_and_base24_import_to_manifests() {
     assert_eq!(base24.id, "base24-test");
     assert_eq!(base24.tokens.info, "#cc0000");
     assert_eq!(base24.tokens.accent, "#dd0000");
+    // Base24 bright ANSI slots map to base10..base17 in standard ANSI order.
+    assert_eq!(
+        base24.tokens.ansi,
+        [
+            "#000000", "#880000", "#bb0000", "#aa0000", "#dd0000", "#ee0000", "#cc0000", "#555555",
+            "#001100", "#002200", "#003300", "#004400", "#005500", "#006600", "#007700", "#008800",
+        ]
+    );
     base24.to_manifest().expect("base24 manifest");
 
     // Light variant flag and derived light palette.
@@ -670,4 +682,102 @@ fn avatar_model_clip_helpers_are_consistent() {
     assert_eq!(media.kind, MediaKind::Png);
     assert_eq!(clip.fps, 5);
     assert_eq!(clip.duration_ms, None);
+}
+
+#[test]
+fn clawd_import_builds_tiers_idle_animations_and_reactions() {
+    let temp = temp_dir("clawd-extras");
+    let root = temp.join("theme");
+    let theme = json!({
+        "schemaVersion": 1,
+        "name": "Extras Clawd",
+        "states": {
+            "idle": ["idle.png"],
+            "thinking": ["thinking.png"],
+            "working": ["working.png"],
+            "sleeping": { "fallbackTo": "idle" }
+        },
+        "workingTiers": [
+            { "minSessions": 1, "file": "tier-1.png" },
+            { "minSessions": 5, "file": "tier-5.png" }
+        ],
+        "jugglingTiers": [{ "file": "juggle.png" }],
+        "idleAnimations": [{ "file": "idle-anim.png", "duration": 1200 }],
+        "reactions": {
+            "drag": { "file": "drag.png", "fileLeft": "drag-l.png", "fileRight": "drag-r.png", "duration": 800 },
+            "clickLeft": { "files": ["click-1.png", "click-2.png"], "duration": 600 },
+            "double": { "file": "double.png" }
+        }
+    });
+    write_file(
+        &root.join("theme.json"),
+        &serde_json::to_vec_pretty(&theme).unwrap(),
+    );
+    for name in [
+        "idle.png",
+        "thinking.png",
+        "working.png",
+        "tier-1.png",
+        "tier-5.png",
+        "juggle.png",
+        "idle-anim.png",
+        "drag.png",
+        "drag-l.png",
+        "drag-r.png",
+        "click-1.png",
+        "click-2.png",
+        "double.png",
+    ] {
+        write_file(&root.join("assets").join(name), &make_png(24, 24));
+    }
+
+    let model = import_clawd_theme_with_id(&root, "extras-clawd").expect("extras import");
+    // Sleeping falls back to idle; success/error/notification are absent from states.
+    assert_eq!(
+        model.clip_for_state(AvatarState::Sleeping).map(|c| c.id.as_str()),
+        Some("idle")
+    );
+    assert!(model.clip_for_state(AvatarState::Success).is_none());
+    assert!(!model.manifest.states.contains(&AvatarState::Success));
+    assert_eq!(model.manifest.states.len(), 4);
+
+    let ids: Vec<&str> = model.clips.iter().map(|c| c.id.as_str()).collect();
+    for expected in [
+        "working-tier-1",
+        "working-tier-5",
+        "juggling-tier-1",
+        "idle-animation-1",
+        "reaction-drag",
+        "reaction-drag-left",
+        "reaction-drag-right",
+        "reaction-click-left",
+        "reaction-click-left-2",
+        "reaction-double",
+    ] {
+        assert!(ids.contains(&expected), "missing extra clip '{expected}' in {ids:?}");
+    }
+    let tier = model.clip("working-tier-5").unwrap();
+    assert_eq!(tier.state, None);
+    assert_eq!(tier.loop_mode, uiflow_core::LoopMode::Loop);
+    assert_eq!(tier.duration_ms, None);
+    assert!(tier.asset_path.ends_with("tier-5.png"));
+    let idle_anim = model.clip("idle-animation-1").unwrap();
+    assert_eq!(idle_anim.loop_mode, uiflow_core::LoopMode::Once);
+    assert_eq!(idle_anim.duration_ms, Some(1200));
+    let drag = model.clip("reaction-drag").unwrap();
+    assert_eq!(drag.loop_mode, uiflow_core::LoopMode::Once);
+    assert_eq!(drag.duration_ms, Some(800));
+    let click2 = model.clip("reaction-click-left-2").unwrap();
+    assert_eq!(click2.duration_ms, Some(600));
+    let double = model.clip("reaction-double").unwrap();
+    assert_eq!(double.duration_ms, None);
+
+    assert!(model.sounds.is_empty());
+    // 3 state images + 13 extra images + idle fallback is reused (not duplicated).
+    let unique: std::collections::HashSet<&str> =
+        model.assets.iter().map(|a| a.path.as_str()).collect();
+    assert_eq!(unique.len(), 13);
+    // Without a viewBox the default 45x45 hit box is used.
+    assert_eq!((model.manifest.hit_box.width, model.manifest.hit_box.height), (45, 45));
+    let _ = fs::remove_dir_all(&temp);
 }

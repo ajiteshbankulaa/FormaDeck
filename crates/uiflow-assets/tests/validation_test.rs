@@ -159,10 +159,20 @@ fn media_svg_lottie_glb_wav_ogg_validation() {
     for bad in [
         "<svg><script>alert(1)</script></svg>",
         "<svg onload=\"alert(1)\"></svg>",
+        "<svg onload = \"alert(1)\"></svg>",
+        "<svg><rect onmouseover\t=\"alert(1)\"/></svg>",
+        "<svg><svg:script xmlns:svg=\"http://www.w3.org/2000/svg\">alert(1)</svg:script></svg>",
         "<svg><foreignObject></foreignObject></svg>",
         "<svg><use href=\"https://evil.example/x.svg\"/></svg>",
+        "<svg><use href=\"javascript:alert(1)\"/></svg>",
         "<!DOCTYPE svg [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><svg></svg>",
         "<svg><image href=\"data:image/png;base64,AAAA\"/></svg>",
+        "<svg><style>@import \"https://evil.example/x.css\";</style></svg>",
+        "<svg><style>rect { fill: url(https://evil.example/x.svg#a); }</style></svg>",
+        "<svg><rect style=\"background:url(//evil.example/x)\"/></svg>",
+        "<svg><rect style=\"fill:url( https://evil.example/x.svg#a)\"/></svg>",
+        "<svg><rect style=\"fill:url('data:image/png;base64,AAAA')\"/></svg>",
+        "<svg><rect style=\"width:expression(alert(1))\"/></svg>",
         "<svg></svg",
         "<html><body>hi</body></html>",
     ] {
@@ -171,6 +181,13 @@ fn media_svg_lottie_glb_wav_ogg_validation() {
             "must reject: {bad}"
         );
     }
+
+    // Local paint-server references and self-contained drawings remain valid.
+    let local_paint = br##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#fff\"/></linearGradient></defs><rect width=\"10\" height=\"10\" fill=\"url(#g)\"/></svg>"##;
+    let info = validate_media_auto(local_paint, "paint.svg", &limits()).expect("local url(#id)");
+    assert_eq!(info.kind, MediaKind::Svg);
+    let plain = br#"<svg viewBox=\"0 0 4 4\"><circle cx=\"2\" cy=\"2\" r=\"2\"/></svg>"#;
+    assert!(validate_media_auto(plain, "plain.svg", &limits()).is_ok());
 
     let lottie = json!({
         "v": "5.7.4", "fr": 30, "ip": 0, "op": 45, "w": 256, "h": 256, "layers": []

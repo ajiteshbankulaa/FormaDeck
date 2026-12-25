@@ -253,3 +253,137 @@ fn pack_loader_rejects_tampered_and_unsafe_packs() {
     // Nonexistent pack directory.
     assert!(StarterPack::load_dir(Path::new("does/not/exist")).is_err());
 }
+
+fn rewrite_json(path: &Path, mutate: impl FnOnce(&mut Value)) {
+    let mut value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    mutate(&mut value);
+    fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+}
+
+#[test]
+fn pack_loader_validates_wallpaper_images_vrm_and_live2d_avatars() {
+    let sha = |bytes: &[u8]| uiflow_core::sha256_hex(bytes);
+
+    // Image wallpaper: valid PNG passes, garbage or traversal fails.
+    let dir = copy_pack("minimal-ink", "wallpaper-image-ok");
+    let wallpaper = support::make_png(64, 64);
+    fs::write(dir.join("wallpaper.png"), &wallpaper).unwrap();
+    rewrite_json(&dir.join(PACK_THEME_FILE), |theme| {
+        theme["wallpaper"] = serde_json::json!({
+            "kind": "image",
+            "source": "wallpaper.png",
+            "opacity": 0.8,
+            "blur_px": 0.0,
+            "fit": "cover"
+        });
+    });
+    let pack = StarterPack::load_dir(&dir).expect("image wallpaper pack");
+    assert_eq!(pack.theme.wallpaper.kind, uiflow_core::WallpaperKind::Image);
+    assert_eq!(pack.theme.wallpaper.source, "wallpaper.png");
+
+    let bad = copy_pack("minimal-ink", "wallpaper-image-bad");
+    fs::write(bad.join("wallpaper.png"), b"not an image at all").unwrap();
+    rewrite_json(&bad.join(PACK_THEME_FILE), |theme| {
+        theme["wallpaper"] = serde_json::json!({
+            "kind": "image",
+            "source": "wallpaper.png",
+            "opacity": 1.0,
+            "blur_px": 0.0,
+            "fit": "cover"
+        });
+    });
+    assert!(matches!(
+        StarterPack::load_dir(&bad),
+        Err(AssetsError::InvalidMedia { .. })
+    ));
+
+    let traversal = copy_pack("minimal-ink", "wallpaper-traversal");
+    rewrite_json(&traversal.join(PACK_THEME_FILE), |theme| {
+        theme["wallpaper"] = serde_json::json!({
+            "kind": "image",
+            "source": "../outside.png",
+            "opacity": 1.0,
+            "blur_px": 0.0,
+            "fit": "cover"
+        });
+    });
+    assert!(StarterPack::load_dir(&traversal).is_err());
+
+    // VRM 3D avatar: a GLB with the VRMC_vrm extension passes, a truncated GLB fails.
+    let vrm_bytes = support::make_glb(&serde_json::json!({
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": { "VRMC_vrm": { "specVersion": "1.0" } }
+    }));
+    let dir = copy_pack("minimal-ink", "vrm-ok");
+    support::write_file(&dir.join("avatars/ink/pulse.vrm"), &vrm_bytes);
+    rewrite_json(&dir.join(PACK_AVATAR_FILE), |avatar| {
+        avatar["format"] = serde_json::json!({
+            "type": "vrm_3d",
+            "vrm_path": "avatars/ink/pulse.vrm",
+            "spec_version": "1.0",
+            "spring_bones": true
+        });
+        avatar["integrity"]["sha256"] = Value::String(sha(&vrm_bytes));
+    });
+    let pack = StarterPack::load_dir(&dir).expect("vrm pack");
+    assert!(matches!(pack.avatar.format, uiflow_core::AvatarFormat::Vrm3d { .. }));
+    assert!(avatar_schema_ok(&dir));
+
+    let bad_vrm = copy_pack("minimal-ink", "vrm-bad");
+    let mut truncated = vrm_bytes.clone();
+    truncated.truncate(vrm_bytes.len() - 6);
+    support::write_file(&bad_vrm.join("avatars/ink/pulse.vrm"), &truncated);
+    rewrite_json(&bad_vrm.join(PACK_AVATAR_FILE), |avatar| {
+        avatar["format"] = serde_json::json!({
+            "type": "vrm_3d",
+            "vrm_path": "avatars/ink/pulse.vrm",
+            "spec_version": "1.0",
+            "spring_bones": false
+        });
+        avatar["integrity"]["sha256"] = Value::String(sha(&truncated));
+    });
+    assert!(matches!(
+        StarterPack::load_dir(&bad_vrm),
+        Err(AssetsError::InvalidMedia { .. })
+    ));
+
+    // Live2D avatar: a JSON object model passes, a non-object or invalid JSON fails.
+    let model_json = br#"{"Version":3,"FileReferences":{"Moc":"echo.moc3"}}"#.to_vec();
+    let dir = copy_pack("minimal-ink", "live2d-ok");
+    support::write_file(&dir.join("avatars/ink/echo.model3.json"), &model_json);
+    rewrite_json(&dir.join(PACK_AVATAR_FILE), |avatar| {
+        avatar["format"] = serde_json::json!({
+            "type": "live2d",
+            "model_json_path": "avatars/ink/echo.model3.json",
+            "cubism_version": 4,
+            "physics_enabled": true
+        });
+        avatar["integrity"]["sha256"] = Value::String(sha(&model_json));
+    });
+    let pack = StarterPack::load_dir(&dir).expect("live2d pack");
+    assert!(matches!(pack.avatar.format, uiflow_core::AvatarFormat::Live2d { .. }));
+
+    let bad_live2d = copy_pack("minimal-ink", "live2d-bad");
+    let not_object = b"[1, 2, 3]".to_vec();
+    support::write_file(&bad_live2d.join("avatars/ink/echo.model3.json"), &not_object);
+    rewrite_json(&bad_live2d.join(PACK_AVATAR_FILE), |avatar| {
+        avatar["format"] = serde_json::json!({
+            "type": "live2d",
+            "model_json_path": "avatars/ink/echo.model3.json",
+            "cubism_version": 4,
+            "physics_enabled": false
+        });
+        avatar["integrity"]["sha256"] = Value::String(sha(&not_object));
+    });
+    assert!(matches!(
+        StarterPack::load_dir(&bad_live2d),
+        Err(AssetsError::InvalidMedia { .. })
+    ));
+}
+
+fn avatar_schema_ok(dir: &Path) -> bool {
+    let raw = fs::read_to_string(dir.join(PACK_AVATAR_FILE)).unwrap();
+    let instance: Value = serde_json::from_str(&raw).unwrap();
+    validate_instance(&instance, &load_schema("avatar.v1.json")).is_ok()
+}

@@ -1107,6 +1107,91 @@ async fn private_org_registry_requires_https_and_sends_redacted_bearer() {
         empty.fetch_index_with_meta().await,
         Err(AssetsError::Registry(_))
     ));
+
+    // A private-org index that points download_url at a foreign origin must not
+    // receive the bearer token (or any request at all).
+    let foreign = TestServer::start().await;
+    let foreign_zip = make_zip(&[("stolen.txt", b"exfiltrated")]);
+    let evil_fixture = signed_fixture(
+        "acme-org",
+        &server.url("/org"),
+        "evil-pkg",
+        "acme-key",
+        foreign_zip.clone(),
+    );
+    let mut evil_index: RegistryIndex = serde_json::from_slice(&evil_fixture.index_bytes).unwrap();
+    let mut evil_pkg = evil_fixture.package.clone();
+    evil_pkg.download_url = foreign.url("/stolen.zip");
+    evil_index.packages = vec![evil_pkg.clone()];
+    server.set_route_full(
+        "/org/evil-index.json",
+        index_json(&evil_index),
+        None,
+        200,
+        Some(&expected_auth),
+    );
+    foreign.set_route("/stolen.zip", foreign_zip.clone(), None);
+    let evil_client =
+        StaticRegistryClient::private_org("acme-org", server.url("/org/evil-index.json"), token)
+            .allow_insecure_http_for_local_dev()
+            .with_transport(transport());
+    let err = evil_client
+        .download_verified_checked(&evil_pkg)
+        .await
+        .expect_err("cross-origin download must be refused");
+    assert!(matches!(err, AssetsError::Registry(_)), "{err:?}");
+    assert!(
+        foreign.requests().is_empty(),
+        "bearer-authenticated client must not contact a foreign origin"
+    );
+
+    // A relative download_url whose index base_url points at a foreign origin is
+    // refused for the same reason.
+    let mut relative_evil_index: RegistryIndex =
+        serde_json::from_slice(&evil_fixture.index_bytes).unwrap();
+    relative_evil_index.base_url = foreign.url("/org");
+    server.set_route_full(
+        "/org/relative-evil-index.json",
+        index_json(&relative_evil_index),
+        None,
+        200,
+        Some(&expected_auth),
+    );
+    foreign.set_route("/org/pkg.zip", foreign_zip.clone(), None);
+    let relative_client = StaticRegistryClient::private_org(
+        "acme-org",
+        server.url("/org/relative-evil-index.json"),
+        token,
+    )
+    .allow_insecure_http_for_local_dev()
+    .with_transport(transport());
+    let err = relative_client
+        .download_verified_checked(&evil_fixture.package)
+        .await
+        .expect_err("foreign base_url must be refused");
+    assert!(matches!(err, AssetsError::Registry(_)), "{err:?}");
+    assert!(foreign.requests().is_empty());
+
+    // Public registries carry no credentials, so absolute CDN download URLs stay allowed.
+    let public_zip = make_zip(&[("cdn.txt", b"public")]);
+    let public_fixture = signed_fixture("community", &server.url("/pub"), "cdn-pkg", "k1", public_zip.clone());
+    let mut public_index: RegistryIndex = serde_json::from_slice(&public_fixture.index_bytes).unwrap();
+    let mut public_pkg = public_fixture.package.clone();
+    public_pkg.download_url = foreign.url("/cdn/pkg.zip");
+    public_index.packages = vec![public_pkg.clone()];
+    server.set_route("/pub/index.json", index_json(&public_index), None);
+    foreign.set_route("/cdn/pkg.zip", public_zip.clone(), None);
+    let public_client = StaticRegistryClient::new(server.url("/pub/index.json"))
+        .with_transport(transport());
+    let verified = public_client
+        .download_verified_checked(&public_pkg)
+        .await
+        .expect("public CDN download");
+    assert_eq!(verified.bytes, public_zip);
+    assert!(foreign
+        .requests_for("/cdn/pkg.zip")
+        .iter()
+        .all(|r| !r.headers.contains_key("authorization")));
 }
 
 // ---------------------------------------------------------------------------

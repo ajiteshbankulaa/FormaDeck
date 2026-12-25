@@ -8,7 +8,7 @@ pub mod http;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use uiflow_core::{
     sha256_hex, verify_ed25519, BoxFuture, CoreError, CoreResult, RegistryClient, RegistryIndex,
@@ -135,7 +135,6 @@ pub struct StaticRegistryClient {
     signature_requirement: SignatureRequirement,
     limits: RegistryLimits,
     require_https: bool,
-    base_url_hint: Mutex<Option<String>>,
 }
 
 impl fmt::Debug for StaticRegistryClient {
@@ -171,7 +170,6 @@ impl StaticRegistryClient {
             signature_requirement: SignatureRequirement::Required,
             limits: RegistryLimits::default(),
             require_https: false,
-            base_url_hint: Mutex::new(None),
         }
     }
 
@@ -311,7 +309,6 @@ impl StaticRegistryClient {
                     self.registry_id
                 )));
             };
-            self.remember_base_url(&entry.index.base_url);
             return Ok(IndexFetch {
                 registry_id: self.registry_id.clone(),
                 index: entry.index,
@@ -353,7 +350,6 @@ impl StaticRegistryClient {
                 index: index.clone(),
             },
         );
-        self.remember_base_url(&index.base_url);
         Ok(IndexFetch {
             registry_id: self.registry_id.clone(),
             index,
@@ -361,12 +357,6 @@ impl StaticRegistryClient {
             not_modified: false,
             from_cache: false,
         })
-    }
-
-    fn remember_base_url(&self, base_url: &str) {
-        if let Ok(mut guard) = self.base_url_hint.lock() {
-            *guard = Some(base_url.to_string());
-        }
     }
 
     /// Download a package, verify its size, SHA-256 digest, and Ed25519 signature
@@ -407,6 +397,15 @@ impl StaticRegistryClient {
 
         let url = resolve_url(&index.base_url, &listed.download_url)?;
         self.check_url(&url)?;
+        // Credentials are only ever sent to the origin of the configured index URL.
+        // A registry index that points its download_url at another host must not be
+        // able to exfiltrate a private-org bearer token.
+        if matches!(self.auth, RegistryAuth::Bearer(_)) && !same_origin(&self.index_url, &url) {
+            return Err(AssetsError::Registry(format!(
+                "registry '{}' refuses to send credentials to a different origin ('{url}')",
+                self.registry_id
+            )));
+        }
         let mut headers = BTreeMap::new();
         if let Some(auth) = self.auth.header_value()? {
             headers.insert("authorization".to_string(), auth);
@@ -545,6 +544,27 @@ impl RegistryClient for StaticRegistryClient {
 
 fn registry_error(message: impl Into<String>) -> AssetsError {
     AssetsError::Registry(message.into())
+}
+
+/// Extract the lowercase `scheme://authority` origin of an http(s) URL.
+fn origin_of(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return None;
+    }
+    Some((scheme.to_ascii_lowercase(), authority.to_ascii_lowercase()))
+}
+
+/// True when both URLs share the same scheme, host, and port.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (origin_of(a), origin_of(b)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// Resolve an absolute or index-relative download URL against `base_url`.
