@@ -974,15 +974,15 @@ async fn write_path_preserves_unix_mode_and_symlink() {
         & 0o777;
     assert_eq!(mode, 0o600, "user config permissions changed");
     let content = fs::read_to_string(&real_settings).expect("read real settings");
-    assert_eq!(content, {
+    assert_eq!(
+        content,
         // Same deterministic output as the golden fixture path (comments preserved).
-        let expected = fs::read_to_string(
+        fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("src/agents/fixtures/claude_settings.expected.jsonc"),
         )
-        .expect("read golden");
-        expected
-    });
+        .expect("read golden")
+    );
     let script_mode = fs::metadata(home.join(".claude/uiflow-statusline.sh"))
         .expect("script metadata")
         .permissions()
