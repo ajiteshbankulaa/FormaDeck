@@ -22,6 +22,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install Linux X11 libraries
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev
+
       - name: Check workspace
         run: cargo check --workspace
 
