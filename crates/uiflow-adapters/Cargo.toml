@@ -11,7 +11,7 @@ uiflow-core.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-jsonc-parser.workspace = true
+jsonc-parser = { workspace = true, features = ["cst"] }
 toml_edit.workspace = true
 portable-pty.workspace = true
 thiserror.workspace = true

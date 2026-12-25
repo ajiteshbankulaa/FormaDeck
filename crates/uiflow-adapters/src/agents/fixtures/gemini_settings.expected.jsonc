@@ -1,0 +1,149 @@
+{
+  // Gemini CLI user settings - keep my hooks and custom themes!
+  "general": {
+    "vimMode": true
+  },
+  "ui": {
+    "theme": "FormaDeck Obsidian Slate",
+    "customThemes": {
+      "MyCustomTheme": {
+        "name": "MyCustomTheme",
+        "type": "custom",
+        "background": { "primary": "#181818" },
+        "text": { "primary": "#f0f0f0", "secondary": "#a0a0a0" }
+      },
+      "FormaDeck Obsidian Slate": {
+        "background": {
+          "diff": {
+            "added": "#3fb950",
+            "removed": "#f85149"
+          },
+          "primary": "#0b0f14"
+        },
+        "border": {
+          "default": "#263041"
+        },
+        "name": "FormaDeck Obsidian Slate",
+        "status": {
+          "error": "#f85149",
+          "success": "#3fb950",
+          "warning": "#d29922"
+        },
+        "text": {
+          "accent": "#58a6ff",
+          "link": "#58a6ff",
+          "primary": "#e6edf3",
+          "response": "#e6edf3",
+          "secondary": "#8b949e"
+        },
+        "type": "custom",
+        "ui": {
+          "active": "#58a6ff",
+          "comment": "#8b949e",
+          "focus": "#58a6ff",
+          "gradient": ["#58a6ff", "#58a6ff", "#d29922"],
+          "symbol": "#58a6ff"
+        }
+      }
+    }
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          {
+            "name": "secret-scanner",
+            "type": "command",
+            "command": "$GEMINI_PROJECT_DIR/.gemini/hooks/block-secrets.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: BeforeTool\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "format-after-edit",
+            "type": "command",
+            "command": "npx prettier --write ."
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: AfterTool\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "name": "bye",
+            "type": "command",
+            "command": "~/.gemini/hooks/goodbye.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: SessionEnd\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: SessionStart\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: BeforeAgent\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "command": "curl -fsS -m 2 -X POST \"http://127.0.0.1:17777/v1/event\" -H \"Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)\" -H \"Content-Type: application/json\" -H \"X-FormaDeck-Source: gemini-cli\" -H \"X-FormaDeck-Hook: AfterAgent\" --data-binary @- || true",
+            "name": "formadeck-uiflow",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+# Personal Codex CLI configuration - keep my hooks and MCP servers.
+approval_policy = "on-request"
+notify = ["python3", "/home/dev/on_turn_complete.py"]
+
+[tui]
+notifications = true
+
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "@acme/docs-mcp"]
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "~/.codex/hooks/block-rm.sh"
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "~/.codex/hooks/ding.sh"
+
+[[hooks.SessionStart]]
+matcher = "startup|resume"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "python3 ~/.codex/hooks/session_start.py"

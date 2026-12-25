@@ -1,0 +1,66 @@
+# Personal Codex CLI configuration - keep my hooks and MCP servers.
+approval_policy = "on-request"
+notify = ["python3", "/home/dev/on_turn_complete.py"]
+
+[tui]
+notifications = true
+
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "@acme/docs-mcp"]
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "~/.codex/hooks/block-rm.sh"
+
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'curl -fsS -m 2 -X POST "http://127.0.0.1:17777/v1/event" -H "Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)" -H "Content-Type: application/json" -H "X-FormaDeck-Source: codex-cli" -H "X-FormaDeck-Hook: PreToolUse" --data-binary @- || true'
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "~/.codex/hooks/ding.sh"
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = 'curl -fsS -m 2 -X POST "http://127.0.0.1:17777/v1/event" -H "Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)" -H "Content-Type: application/json" -H "X-FormaDeck-Source: codex-cli" -H "X-FormaDeck-Hook: Stop" --data-binary @- || true'
+
+[[hooks.SessionStart]]
+matcher = "startup|resume"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "python3 ~/.codex/hooks/session_start.py"
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = 'curl -fsS -m 2 -X POST "http://127.0.0.1:17777/v1/event" -H "Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)" -H "Content-Type: application/json" -H "X-FormaDeck-Source: codex-cli" -H "X-FormaDeck-Hook: UserPromptSubmit" --data-binary @- || true'
+
+[[hooks.PermissionRequest]]
+matcher = "*"
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = 'curl -fsS -m 2 -X POST "http://127.0.0.1:17777/v1/event" -H "Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)" -H "Content-Type: application/json" -H "X-FormaDeck-Source: codex-cli" -H "X-FormaDeck-Hook: PermissionRequest" --data-binary @- || true'
+
+[[hooks.PostToolUse]]
+matcher = "*"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = 'curl -fsS -m 2 -X POST "http://127.0.0.1:17777/v1/event" -H "Authorization: Bearer $(cat ~/.uiflow/state/token 2>/dev/null)" -H "Content-Type: application/json" -H "X-FormaDeck-Source: codex-cli" -H "X-FormaDeck-Hook: PostToolUse" --data-binary @- || true'
+
+[features]
+hooks = true
