@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0.0",
+  "id": "minimal-ink",
+  "name": "Minimal Ink",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "capability_tier": "L1_THEME",
+  "appearance": "light",
+  "tokens": {
+    "background": "#fbfbf9",
+    "surface": "#f3f3ef",
+    "surface_elevated": "#ffffff",
+    "foreground": "#14161a",
+    "muted_foreground": "#6b7280",
+    "border": "#d9d9d2",
+    "accent": "#1f2937",
+    "accent_foreground": "#ffffff",
+    "success": "#2f855a",
+    "warning": "#b7791f",
+    "danger": "#c53030",
+    "info": "#2b6cb0",
+    "selection": "#1f293726",
+    "cursor": "#14161a",
+    "ansi": [
+      "#14161a",
+      "#c53030",
+      "#2f855a",
+      "#b7791f",
+      "#2b6cb0",
+      "#6b46c1",
+      "#2c7a7b",
+      "#e5e7eb",
+      "#6b7280",
+      "#e53e3e",
+      "#38a169",
+      "#d69e2e",
+      "#3182ce",
+      "#805ad5",
+      "#319795",
+      "#ffffff"
+    ]
+  },
+  "typography": {
+    "ui_family": "IBM Plex Sans",
+    "mono_family": "IBM Plex Mono",
+    "ui_size_px": 13,
+    "mono_size_px": 12.5,
+    "line_height": 1.5,
+    "ligatures": false
+  },
+  "shaders": [],
+  "wallpaper": {
+    "kind": "solid",
+    "source": "#fbfbf9",
+    "opacity": 1.0,
+    "blur_px": 0,
+    "fit": "cover"
+  },
+  "ergonomics": {
+    "editor": {
+      "tab_width": 4,
+      "cursor_style": "line",
+      "minimap": false,
+      "wrap_lines": false,
+      "padding_px": 14
+    },
+    "terminal": {
+      "cursor_blink": true,
+      "cursor_style": "bar",
+      "opacity": 0.94,
+      "padding_x_px": 12,
+      "padding_y_px": 10,
+      "scrollback_lines": 20000
+    },
+    "chat": {
+      "density": "comfortable",
+      "bubble_style": "bordered",
+      "show_avatars": true,
+      "code_block_theme": "minimal-ink"
+    }
+  },
+  "companion": {
+    "avatar_id": "minimal-ink",
+    "anchor": "bottom_right",
+    "scale": 1.0,
+    "opacity": 0.92,
+    "click_through": false,
+    "react_to_events": true,
+    "muted": false
+  }
+}

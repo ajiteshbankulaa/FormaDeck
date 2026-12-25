@@ -1,0 +1,166 @@
+{
+  "schema_version": "1.0.0",
+  "id": "cozy-matcha-lofi",
+  "name": "Matcha Lo-Fi Flow",
+  "description": "Calm L2 mode flow with soft avatar cues and warm check-ins.",
+  "version": "1.0.0",
+  "capability_tier": "L2_WORKFLOW",
+  "modes": [
+    {
+      "id": "lofi",
+      "label": "Lo-Fi Flow",
+      "theme_id": "cozy-matcha-lofi",
+      "avatar_id": "cozy-matcha-lofi",
+      "enter_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "working"
+        },
+        {
+          "type": "apply_theme",
+          "theme_id": "cozy-matcha-lofi"
+        }
+      ],
+      "exit_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "idle"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "label": "Steep & Review",
+      "theme_id": "cozy-matcha-lofi",
+      "avatar_id": "cozy-matcha-lofi",
+      "enter_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "thinking"
+        }
+      ],
+      "exit_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "idle"
+        }
+      ]
+    },
+    {
+      "id": "wind-down",
+      "label": "Wind Down",
+      "theme_id": "cozy-matcha-lofi",
+      "avatar_id": "cozy-matcha-lofi",
+      "enter_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "sleeping"
+        }
+      ],
+      "exit_actions": [
+        {
+          "type": "set_avatar_state",
+          "state": "idle"
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "on-prompt-submitted",
+      "on": {
+        "event_kind": "agent.prompt.submitted",
+        "source": null,
+        "severity_min": null
+      },
+      "when": null,
+      "do": [
+        {
+          "type": "set_avatar_state",
+          "state": "working"
+        }
+      ],
+      "cooldown_ms": 1500,
+      "requires_tier": "L2_WORKFLOW"
+    },
+    {
+      "id": "on-review-requested",
+      "on": {
+        "event_kind": "review.requested",
+        "source": null,
+        "severity_min": null
+      },
+      "when": null,
+      "do": [
+        {
+          "type": "switch_mode",
+          "mode_id": "review"
+        }
+      ],
+      "cooldown_ms": 2000,
+      "requires_tier": "L2_WORKFLOW"
+    },
+    {
+      "id": "on-approval-requested",
+      "on": {
+        "event_kind": "approval.requested",
+        "source": null,
+        "severity_min": null
+      },
+      "when": null,
+      "do": [
+        {
+          "type": "set_avatar_state",
+          "state": "waiting_approval"
+        }
+      ],
+      "cooldown_ms": 1000,
+      "requires_tier": "L2_WORKFLOW"
+    },
+    {
+      "id": "on-build-failed",
+      "on": {
+        "event_kind": "build.failed",
+        "source": null,
+        "severity_min": "error"
+      },
+      "when": null,
+      "do": [
+        {
+          "type": "set_avatar_state",
+          "state": "error"
+        },
+        {
+          "type": "notify",
+          "title": "Build hiccup",
+          "message": "Matcha is calm. Check the diagnostics."
+        }
+      ],
+      "cooldown_ms": 3000,
+      "requires_tier": "L2_WORKFLOW"
+    },
+    {
+      "id": "on-task-completed",
+      "on": {
+        "event_kind": "task.completed",
+        "source": null,
+        "severity_min": "info"
+      },
+      "when": null,
+      "do": [
+        {
+          "type": "set_avatar_state",
+          "state": "success"
+        },
+        {
+          "type": "notify",
+          "title": "All done",
+          "message": "Matcha brewed a fresh cup for you."
+        }
+      ],
+      "cooldown_ms": 2000,
+      "requires_tier": "L2_WORKFLOW"
+    }
+  ],
+  "shims": []
+}

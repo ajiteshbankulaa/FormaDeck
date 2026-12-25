@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0.0",
+  "id": "cyberdeck-kuro",
+  "name": "Kuro Netrunner",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "format": {
+    "type": "sprite_sheet_8x9",
+    "sheet_path": "avatars/kuro/spritesheet.png",
+    "columns": 8,
+    "rows": 9,
+    "frame_width": 192,
+    "frame_height": 208,
+    "fps": 8
+  },
+  "states": [
+    "idle",
+    "thinking",
+    "working",
+    "success",
+    "warning",
+    "error",
+    "waiting_approval",
+    "sleeping"
+  ],
+  "hit_box": {
+    "width": 192,
+    "height": 208,
+    "anchor_x": 0.5,
+    "anchor_y": 1.0
+  },
+  "integrity": {
+    "sha256": "6fd6973a0e7c9c62be5a533a06a0221a74fd56d11d60234b57c941402d551ac2",
+    "signature_ed25519": null
+  }
+}

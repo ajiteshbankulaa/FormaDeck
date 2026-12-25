@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0.0",
+  "id": "anime-sakura",
+  "name": "Sakura Companion",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "format": {
+    "type": "sprite_sheet_8x9",
+    "sheet_path": "avatars/sakura/spritesheet.png",
+    "columns": 8,
+    "rows": 9,
+    "frame_width": 192,
+    "frame_height": 208,
+    "fps": 8
+  },
+  "states": [
+    "idle",
+    "thinking",
+    "working",
+    "success",
+    "warning",
+    "error",
+    "waiting_approval",
+    "sleeping"
+  ],
+  "hit_box": {
+    "width": 192,
+    "height": 208,
+    "anchor_x": 0.5,
+    "anchor_y": 1.0
+  },
+  "integrity": {
+    "sha256": "1f6811fdfc39aa793ff36a4655d0152fa9e9bc7c83b91127dab6645250a6f329",
+    "signature_ed25519": null
+  }
+}

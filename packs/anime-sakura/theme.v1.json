@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0.0",
+  "id": "anime-sakura",
+  "name": "Anime Sakura",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "capability_tier": "L1_THEME",
+  "appearance": "dark",
+  "tokens": {
+    "background": "#1a1220",
+    "surface": "#24182d",
+    "surface_elevated": "#2f203b",
+    "foreground": "#fbeaf4",
+    "muted_foreground": "#b79ab0",
+    "border": "#4a2f55",
+    "accent": "#ff7eb6",
+    "accent_foreground": "#1a1220",
+    "success": "#8ce99a",
+    "warning": "#ffd43b",
+    "danger": "#ff6b81",
+    "info": "#74c0fc",
+    "selection": "#ff7eb633",
+    "cursor": "#ff7eb6",
+    "ansi": [
+      "#1a1220",
+      "#ff6b81",
+      "#8ce99a",
+      "#ffd43b",
+      "#74c0fc",
+      "#d0a9f5",
+      "#7ee3e8",
+      "#fbeaf4",
+      "#6d5a7a",
+      "#ff8fa3",
+      "#a9f0b2",
+      "#ffe680",
+      "#a5d8ff",
+      "#e3c7ff",
+      "#a8f0f3",
+      "#ffffff"
+    ]
+  },
+  "typography": {
+    "ui_family": "M PLUS Rounded 1c",
+    "mono_family": "Fira Code",
+    "ui_size_px": 14,
+    "mono_size_px": 13.5,
+    "line_height": 1.6,
+    "ligatures": true
+  },
+  "shaders": [],
+  "wallpaper": {
+    "kind": "gradient",
+    "source": "linear-gradient(160deg, #1a1220 0%, #3a1f3f 62%, #ff7eb6 100%)",
+    "opacity": 0.95,
+    "blur_px": 0,
+    "fit": "cover"
+  },
+  "ergonomics": {
+    "editor": {
+      "tab_width": 4,
+      "cursor_style": "line",
+      "minimap": false,
+      "wrap_lines": false,
+      "padding_px": 14
+    },
+    "terminal": {
+      "cursor_blink": true,
+      "cursor_style": "bar",
+      "opacity": 0.94,
+      "padding_x_px": 12,
+      "padding_y_px": 10,
+      "scrollback_lines": 20000
+    },
+    "chat": {
+      "density": "comfortable",
+      "bubble_style": "bordered",
+      "show_avatars": true,
+      "code_block_theme": "anime-sakura"
+    }
+  },
+  "companion": {
+    "avatar_id": "anime-sakura",
+    "anchor": "bottom_right",
+    "scale": 1.0,
+    "opacity": 0.95,
+    "click_through": false,
+    "react_to_events": true,
+    "muted": false
+  }
+}

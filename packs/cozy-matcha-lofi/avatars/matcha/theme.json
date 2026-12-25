@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "name": "Matcha Lo-Fi Companion",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Cozy matcha companion with soft lo-fi WAV chimes for Clawd-on-Desk.",
+  "viewBox": {
+    "x": -12,
+    "y": -12,
+    "width": 64,
+    "height": 64
+  },
+  "eyeTracking": {
+    "enabled": false
+  },
+  "states": {
+    "idle": [
+      "idle.png"
+    ],
+    "thinking": [
+      "thinking.png"
+    ],
+    "working": [
+      "working.png"
+    ],
+    "sleeping": [
+      "sleeping.png"
+    ],
+    "attention": [
+      "attention.png"
+    ],
+    "notification": {
+      "fallbackTo": "attention"
+    },
+    "error": {
+      "fallbackTo": "attention"
+    }
+  },
+  "sleepSequence": {
+    "mode": "direct"
+  },
+  "sounds": {
+    "complete": "complete.wav",
+    "confirm": "confirm.wav"
+  },
+  "miniMode": {
+    "supported": false
+  }
+}

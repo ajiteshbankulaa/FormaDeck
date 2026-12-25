@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0.0",
+  "id": "cyberdeck-kuro",
+  "name": "Cyberdeck Kuro",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "capability_tier": "L1_THEME",
+  "appearance": "dark",
+  "tokens": {
+    "background": "#05070d",
+    "surface": "#0b1020",
+    "surface_elevated": "#121a33",
+    "foreground": "#e6f1ff",
+    "muted_foreground": "#7a8ba8",
+    "border": "#1f2a44",
+    "accent": "#00f0ff",
+    "accent_foreground": "#05070d",
+    "success": "#3ddc97",
+    "warning": "#ffcc00",
+    "danger": "#ff2e63",
+    "info": "#00f0ff",
+    "selection": "#00f0ff33",
+    "cursor": "#00f0ff",
+    "ansi": [
+      "#05070d",
+      "#ff2e63",
+      "#3ddc97",
+      "#ffcc00",
+      "#00a3ff",
+      "#d05cff",
+      "#00f0ff",
+      "#e6f1ff",
+      "#33415c",
+      "#ff5c8a",
+      "#6ef0b8",
+      "#ffe066",
+      "#4dc3ff",
+      "#e39bff",
+      "#66f7ff",
+      "#ffffff"
+    ]
+  },
+  "typography": {
+    "ui_family": "Rajdhani",
+    "mono_family": "Share Tech Mono",
+    "ui_size_px": 13,
+    "mono_size_px": 13,
+    "line_height": 1.45,
+    "ligatures": true
+  },
+  "shaders": [],
+  "wallpaper": {
+    "kind": "gradient",
+    "source": "linear-gradient(145deg, #05070d 0%, #0b1020 55%, #003a4d 100%)",
+    "opacity": 0.98,
+    "blur_px": 0,
+    "fit": "cover"
+  },
+  "ergonomics": {
+    "editor": {
+      "tab_width": 4,
+      "cursor_style": "line",
+      "minimap": false,
+      "wrap_lines": false,
+      "padding_px": 14
+    },
+    "terminal": {
+      "cursor_blink": true,
+      "cursor_style": "bar",
+      "opacity": 0.94,
+      "padding_x_px": 12,
+      "padding_y_px": 10,
+      "scrollback_lines": 20000
+    },
+    "chat": {
+      "density": "comfortable",
+      "bubble_style": "bordered",
+      "show_avatars": true,
+      "code_block_theme": "cyberdeck-kuro"
+    }
+  },
+  "companion": {
+    "avatar_id": "cyberdeck-kuro",
+    "anchor": "bottom_right",
+    "scale": 1.05,
+    "opacity": 0.95,
+    "click_through": false,
+    "react_to_events": true,
+    "muted": false
+  }
+}

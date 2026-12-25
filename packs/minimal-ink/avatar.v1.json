@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "id": "minimal-ink",
+  "name": "Ink Pulse",
+  "author": "FormaDeck Team",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "format": {
+    "type": "vector_lottie",
+    "lottie_path": "avatars/ink/pulse.json",
+    "renderer_hint": "svg"
+  },
+  "states": [
+    "idle",
+    "thinking",
+    "working",
+    "success",
+    "error",
+    "waiting_approval",
+    "sleeping"
+  ],
+  "hit_box": {
+    "width": 128,
+    "height": 128,
+    "anchor_x": 0.5,
+    "anchor_y": 1.0
+  },
+  "integrity": {
+    "sha256": "03772b1a598d277ef54a4270b4e746d53c605c08c07a34e79103316972d0d6fa",
+    "signature_ed25519": null
+  }
+}
