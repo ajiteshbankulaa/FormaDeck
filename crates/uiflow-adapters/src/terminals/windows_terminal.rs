@@ -12,8 +12,9 @@ use uiflow_core::{
 };
 
 use super::patchkit::{
-    build_config_patch, build_replace_patch, composite_over, env_dirs_from_env, normalize_color,
-    remove_file_if_exists, shader_kind_slug, ConfigFormat, EnvDirs, FilePatchSet,
+    apply_jsonc_ops, build_config_patch, build_replace_patch, composite_over, env_dirs_from_env,
+    normalize_color, read_optional, remove_file_if_exists, shader_kind_slug, ConfigFormat, EnvDirs,
+    FilePatchSet,
 };
 
 pub const ADAPTER_ID: &str = "terminal.windows-terminal";
@@ -126,9 +127,23 @@ impl WindowsTerminalAdapter {
         Ok(FilePatchSet::new(ADAPTER_ID, primary, artifacts))
     }
 
-    /// Remove the generated HLSL shader. `settings.json` is left untouched
-    /// because FormaDeck never stores a previous copy of user settings.
+    /// Remove the FormaDeck pixel shader reference from `settings.json` and
+    /// delete the generated HLSL shader. Every other user setting is preserved.
     pub fn reset_sync(&self) -> CoreResult<()> {
+        if let Some(current) = read_optional(&self.settings_path)? {
+            let cleaned = apply_jsonc_ops(
+                &current,
+                &[PatchOp::RemoveKey {
+                    path: "profiles.defaults[\"experimental.pixelShaderPath\"]".into(),
+                }],
+            )?;
+            if cleaned != current {
+                if let Some(parent) = self.settings_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&self.settings_path, cleaned)?;
+            }
+        }
         remove_file_if_exists(&self.shader_path())
     }
 }
@@ -266,6 +281,12 @@ pub fn build_ops(theme: &ThemeManifest, shader_path: Option<&Path>) -> CoreResul
         ops.push(PatchOp::SetKey {
             path: "profiles.defaults[\"experimental.pixelShaderPath\"]".into(),
             value: JsonValue::String(path.to_string_lossy().into_owned()),
+        });
+    } else {
+        // Do not leave a previous shader reference active when the new theme
+        // has no enabled shader pass.
+        ops.push(PatchOp::RemoveKey {
+            path: "profiles.defaults[\"experimental.pixelShaderPath\"]".into(),
         });
     }
     Ok(ops)

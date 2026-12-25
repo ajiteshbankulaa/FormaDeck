@@ -242,9 +242,6 @@ fn golden_wezterm_preserves_comments_and_is_idempotent() {
     apply_file_patch_set(&first).expect("apply");
 
     let expected_user_config = "\
--- >>> formadeck managed >>>
-pcall(require, \"uiflow\")
--- <<< formadeck managed <<<
 -- WezTerm user config
 local wezterm = require \"wezterm\"
 local config = wezterm.config_builder()
@@ -252,6 +249,12 @@ local config = wezterm.config_builder()
 config.font_size = 14 -- keep my comment
 config.window_decorations = \"RESIZE\"
 
+-- >>> formadeck managed >>>
+local __uiflow_ok, __uiflow = pcall(require, \"uiflow\")
+if __uiflow_ok and type(config) == \"table\" then
+  config = __uiflow.apply(config)
+end
+-- <<< formadeck managed <<<
 return config
 ";
     assert_golden(
@@ -331,10 +334,10 @@ include <TMP>/formadeck/kitty/kitty.conf
         "color15 #f0f6fc",
         "font_family JetBrains Mono",
         "font_size 13",
-        "cursor beam",
+        "cursor_shape beam",
         "cursor_blink_interval 0.5",
         "background_opacity 0.96",
-        "window_padding_width 10",
+        "window_padding_width 8 10",
         "scrollback_lines 20000",
         "disable_ligatures never",
     ] {
@@ -781,7 +784,9 @@ fn golden_zed_preserves_comments_and_is_idempotent() {
     \"ui_font_size\": 13.0,
     \"buffer_font_family\": \"JetBrains Mono\",
     \"buffer_font_size\": 13.0,
-    \"buffer_line_height\": 1.5,
+    \"buffer_line_height\": {
+        \"custom\": 1.5
+    },
     \"buffer_font_features\": {
         \"liga\": true
     },

@@ -293,7 +293,7 @@ pub fn build_settings_ops(theme: &ThemeManifest, label: &str) -> CoreResult<Vec<
     set("buffer_font_size", JsonValue::from(typography.mono_size_px));
     set(
         "buffer_line_height",
-        JsonValue::from(typography.line_height),
+        json!({ "custom": typography.line_height }),
     );
     set("buffer_font_features.liga", json!(typography.ligatures));
     set("tab_size", json!(editor.tab_width));

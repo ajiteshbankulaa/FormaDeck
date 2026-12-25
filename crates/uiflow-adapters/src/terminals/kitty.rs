@@ -225,7 +225,7 @@ pub fn render_managed_conf(theme: &ThemeManifest) -> CoreResult<String> {
     push_line(
         &mut out,
         format!(
-            "cursor {}",
+            "cursor_shape {}",
             match terminal.cursor_style {
                 TerminalCursorStyle::Bar => "beam",
                 TerminalCursorStyle::Block => "block",
@@ -244,10 +244,21 @@ pub fn render_managed_conf(theme: &ThemeManifest) -> CoreResult<String> {
         &mut out,
         format!("background_opacity {}", format_number(terminal.opacity)),
     );
-    push_line(
-        &mut out,
-        format!("window_padding_width {}", terminal.padding_x_px),
-    );
+    if terminal.padding_x_px == terminal.padding_y_px {
+        push_line(
+            &mut out,
+            format!("window_padding_width {}", terminal.padding_x_px),
+        );
+    } else {
+        // Kitty expects two values as vertical horizontal padding.
+        push_line(
+            &mut out,
+            format!(
+                "window_padding_width {} {}",
+                terminal.padding_y_px, terminal.padding_x_px
+            ),
+        );
+    }
     push_line(
         &mut out,
         format!("scrollback_lines {}", terminal.scrollback_lines),

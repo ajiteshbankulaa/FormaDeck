@@ -9,7 +9,7 @@ use super::patchkit::{
     build_replace_patch, build_replace_patch_with_existing, composite_over, env_dirs_from_env,
     format_number, lua_string, normalize_color, read_optional, remove_file_if_exists,
     render_marker_block, strip_marker_block, upsert_marker_block, EnvDirs, FilePatchSet,
-    MarkerPlacement,
+    MarkerPlacement, MARKER_BEGIN_TAG, MARKER_END_TAG,
 };
 
 pub const ADAPTER_ID: &str = "terminal.wezterm";
@@ -59,19 +59,12 @@ impl WezTermAdapter {
     /// Plan every file this adapter owns for `theme`.
     pub fn plan(&self, theme: &ThemeManifest) -> CoreResult<FilePatchSet> {
         theme.validate()?;
-        let marker_body = vec!["pcall(require, \"uiflow\")".to_string()];
-
         let existing = read_optional(&self.config_path)?;
         let updated = match existing.as_deref() {
-            Some(current) if !current.trim().is_empty() => {
-                upsert_marker_block(current, "--", &marker_body, MarkerPlacement::Top)
-            }
-            _ => {
-                let block = render_marker_block("--", &marker_body, "\n");
-                format!(
-                    "-- FormaDeck WezTerm entrypoint. Existing WezTerm settings are preserved on later syncs.\nlocal wezterm = require \"wezterm\"\nlocal config = wezterm.config_builder()\n\n{block}\nreturn config\n"
-                )
-            }
+            Some(current) if !current.trim().is_empty() => ensure_marker(current),
+            _ => ensure_marker(
+                "-- FormaDeck WezTerm entrypoint. Existing WezTerm settings are preserved on later syncs.\nlocal wezterm = require \"wezterm\"\nlocal config = wezterm.config_builder()\n\nreturn config\n",
+            ),
         };
         let primary = build_replace_patch_with_existing(
             self.config_path.clone(),
@@ -127,6 +120,76 @@ impl TargetAdapter for WezTermAdapter {
 fn push_line(out: &mut String, line: impl AsRef<str>) {
     out.push_str(line.as_ref());
     out.push('\n');
+}
+
+/// Inject the idempotent marker block. For the common `return <var>` ending,
+/// the block loads `uiflow` with `pcall(require, "uiflow")` and merges the
+/// theme into `<var>` via `uiflow.apply`. Other return shapes fall back to a
+/// top-of-file marker that only loads the module.
+fn ensure_marker(current: &str) -> String {
+    if current.contains(MARKER_BEGIN_TAG) && current.contains(MARKER_END_TAG) {
+        return current.to_string();
+    }
+    let newline = if current.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if let Some((return_start, var)) = trailing_return_var(current) {
+        let body = vec![
+            "local __uiflow_ok, __uiflow = pcall(require, \"uiflow\")".to_string(),
+            format!("if __uiflow_ok and type({var}) == \"table\" then"),
+            format!("  {var} = __uiflow.apply({var})"),
+            "end".to_string(),
+        ];
+        let block = render_marker_block("--", &body, newline);
+        let mut out = String::with_capacity(current.len() + block.len() + newline.len() * 2);
+        out.push_str(&current[..return_start]);
+        if return_start > 0 && !current[..return_start].ends_with('\n') {
+            out.push_str(newline);
+        }
+        out.push_str(&block);
+        out.push_str(newline);
+        out.push_str(&current[return_start..]);
+        return out;
+    }
+    upsert_marker_block(
+        current,
+        "--",
+        &["pcall(require, \"uiflow\")".to_string()],
+        MarkerPlacement::Top,
+    )
+}
+
+/// Find the byte offset and variable name of a trailing `return <var>` line,
+/// ignoring trailing blank lines and Lua comments.
+fn trailing_return_var(current: &str) -> Option<(usize, String)> {
+    let mut offset = 0usize;
+    let mut candidate = None;
+    for line in current.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("--") {
+            candidate = None;
+            let code = trimmed.split("--").next().unwrap_or("").trim();
+            if let Some(rest) = code.strip_prefix("return") {
+                if rest.starts_with([' ', '\t']) {
+                    let var = rest.trim();
+                    if var
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                        && var
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    {
+                        candidate = Some((offset, var.to_string()));
+                    }
+                }
+            }
+        }
+        offset += line.len();
+    }
+    candidate
 }
 
 /// Render the managed `uiflow.lua` module consumed through `require("uiflow")`.

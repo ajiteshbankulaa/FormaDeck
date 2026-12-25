@@ -392,6 +392,34 @@ async fn missing_configs_are_created_with_markers_and_valid_content() {
 }
 
 #[tokio::test]
+async fn windows_terminal_disabling_shaders_removes_pixel_shader_reference() {
+    let theme = sample_theme();
+    let tmp = TempDir::new("wt_noshader");
+    let settings = tmp.join(&["wt", "settings.json"]);
+    write_file(
+        &settings,
+        "{\n    \"profiles\": {\n        \"defaults\": {}\n    }\n}\n",
+    );
+    let adapter = WindowsTerminalAdapter::new(&settings, tmp.join(&["wt", "managed"]));
+    let first = adapter.plan(&theme).expect("plan");
+    apply_file_patch_set(&first).expect("apply");
+    assert!(read_file(&settings).contains("experimental.pixelShaderPath"));
+
+    let mut no_shader = sample_theme();
+    no_shader.shaders.clear();
+    let second = adapter.plan(&no_shader).expect("plan no shader");
+    assert!(second.artifacts.is_empty());
+    assert!(second.primary.ops.iter().any(|op| matches!(
+        op,
+        uiflow_core::PatchOp::RemoveKey { path } if path.contains("experimental.pixelShaderPath")
+    )));
+    apply_file_patch_set(&second).expect("apply no shader");
+    let after = read_file(&settings);
+    assert!(!after.contains("experimental.pixelShaderPath"));
+    assert!(after.contains("\"colorScheme\": \"FormaDeck\""));
+}
+
+#[tokio::test]
 async fn reset_removes_only_formadeck_artifacts_and_markers() {
     let theme = sample_theme();
     let tmp = TempDir::new("reset");
@@ -447,17 +475,19 @@ async fn reset_removes_only_formadeck_artifacts_and_markers() {
     alacritty_adapter.reset().await.expect("reset");
     assert_eq!(read_file(&alacritty_cfg), after_apply);
 
-    // Windows Terminal reset removes only the shader artifact.
+    // Windows Terminal reset removes the shader artifact and its reference.
     let wt_settings = tmp.join(&["wt", "settings.json"]);
     write_file(&wt_settings, "{}\n");
     let wt_adapter = WindowsTerminalAdapter::new(&wt_settings, tmp.join(&["wt", "managed"]));
     let set = wt_adapter.plan(&theme).expect("plan");
     apply_file_patch_set(&set).expect("apply");
-    let wt_after_apply = read_file(&wt_settings);
+    assert!(read_file(&wt_settings).contains("experimental.pixelShaderPath"));
     assert!(wt_adapter.shader_path().exists());
     wt_adapter.reset().await.expect("reset");
     assert!(!wt_adapter.shader_path().exists());
-    assert_eq!(read_file(&wt_settings), wt_after_apply);
+    let wt_after_reset = read_file(&wt_settings);
+    assert!(!wt_after_reset.contains("experimental.pixelShaderPath"));
+    assert!(wt_after_reset.contains("\"colorScheme\": \"FormaDeck\""));
 
     // iTerm2 reset removes only uiflow.json and never touches the plist.
     let support_dir = tmp.join(&["iterm"]);
