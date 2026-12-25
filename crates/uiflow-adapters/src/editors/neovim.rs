@@ -96,7 +96,7 @@ impl NeovimAdapter {
         if let Some(existing) = read_optional(&self.init_path)? {
             let stripped = strip_marker_block(&existing, "--");
             if stripped != existing {
-                std::fs::write(&self.init_path, stripped)?;
+                crate::terminals::patchkit::write_file_atomic(&self.init_path, stripped.as_bytes())?;
             }
         }
         Ok(())

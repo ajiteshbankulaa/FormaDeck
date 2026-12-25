@@ -115,21 +115,24 @@ impl AnimatedFramesRenderer {
         Ok(())
     }
 
-    fn sequence_indices(&self) -> Vec<usize> {
+    fn sequence_len(&self) -> usize {
+        let n = self.frames.len();
+        match self.loop_mode {
+            LoopMode::PingPong if n > 1 => 2 * n - 2,
+            _ => n,
+        }
+    }
+
+    /// Map a position in the playback sequence to a frame index without
+    /// allocating a `Vec` on every frame.
+    fn sequence_frame(&self, position: usize) -> usize {
         let n = self.frames.len();
         if n == 0 {
-            return Vec::new();
+            return 0;
         }
         match self.loop_mode {
-            LoopMode::Loop | LoopMode::Once => (0..n).collect(),
-            LoopMode::PingPong => {
-                if n == 1 {
-                    return vec![0];
-                }
-                let mut seq: Vec<usize> = (0..n).collect();
-                seq.extend((1..n - 1).rev());
-                seq
-            }
+            LoopMode::PingPong if n > 1 && position >= n => (2 * n - 2) - position,
+            _ => position.min(n - 1),
         }
     }
 
@@ -138,10 +141,14 @@ impl AnimatedFramesRenderer {
         if n == 0 {
             return 0;
         }
-        let sequence = self.sequence_indices();
-        let total: u64 = sequence
-            .iter()
-            .map(|&idx| self.delays_ms.get(idx).copied().unwrap_or(1) as u64)
+        let len = self.sequence_len();
+        let total: u64 = (0..len)
+            .map(|pos| {
+                self.delays_ms
+                    .get(self.sequence_frame(pos))
+                    .copied()
+                    .unwrap_or(1) as u64
+            })
             .sum();
         if total == 0 {
             return 0;
@@ -150,20 +157,21 @@ impl AnimatedFramesRenderer {
             LoopMode::Loop | LoopMode::PingPong => self.elapsed_ms % total,
             LoopMode::Once => {
                 if self.elapsed_ms >= total {
-                    return *sequence.last().unwrap_or(&0);
+                    return self.sequence_frame(len.saturating_sub(1));
                 }
                 self.elapsed_ms
             }
         };
         let mut cursor = 0u64;
-        for &idx in &sequence {
+        for pos in 0..len {
+            let idx = self.sequence_frame(pos);
             let delay = self.delays_ms.get(idx).copied().unwrap_or(1) as u64;
             if t < cursor + delay {
                 return idx;
             }
             cursor += delay;
         }
-        *sequence.last().unwrap_or(&0)
+        self.sequence_frame(len.saturating_sub(1))
     }
 
     fn procedural_webp_frames(

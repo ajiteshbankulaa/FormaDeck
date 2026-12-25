@@ -9,7 +9,10 @@
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use jsonc_parser::ast::{Array, Object, Value as AstValue};
 use jsonc_parser::common::Ranged;
@@ -312,12 +315,132 @@ pub fn apply_file_patch(patch: &FilePatch) -> CoreResult<()> {
         let existing = read_optional(&patch.path)?.unwrap_or_default();
         apply_ops(patch.format, &existing, &patch.ops)?
     };
-    if let Some(parent) = patch.path.parent() {
+    write_file_atomic(&patch.path, content.as_bytes())
+}
+
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Follow symlinks (up to 8 hops) so dotfile links are updated in place instead
+/// of being replaced by a regular file.
+fn resolve_write_target(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..8 {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match fs::read_link(&current) {
+                Ok(link) => {
+                    current = if link.is_absolute() {
+                        link
+                    } else {
+                        match current.parent() {
+                            Some(parent) => parent.join(&link),
+                            None => link,
+                        }
+                    };
+                }
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    current
+}
+
+#[cfg(unix)]
+fn existing_mode_bits(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o7777)
+}
+
+
+fn is_transient_rename_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::Interrupted {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 8;
+    let mut delay = Duration::from_millis(10);
+    let mut last_error = None;
+    for attempt in 0..ATTEMPTS {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_transient_rename_error(&err) => {
+                last_error = Some(err);
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(500));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("rename failed after retries")))
+}
+
+/// Write `bytes` to `path` atomically: write a sibling temp file, fsync it,
+/// preserve the existing Unix mode and symlink target, then rename with retry
+/// on transient Windows sharing/lock errors. Never truncates the target in
+/// place, so a crash or lock contention cannot leave a half-written config.
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+    let target = resolve_write_target(path);
+    if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    fs::write(&patch.path, content)?;
+    #[cfg(unix)]
+    let mode = existing_mode_bits(&target);
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("uiflow");
+    let sequence = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(
+        ".{file_name}.uiflow-{}-{sequence}.tmp",
+        std::process::id()
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+    }
+    if let Err(err) = rename_with_retry(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1758,6 +1881,58 @@ mod tests {
         assert!(toml.contains("opacity = 0.96"));
         let doc = toml.parse::<DocumentMut>().expect("parse new toml");
         assert!(doc.as_table().contains_key("window"));
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!(
+            "uiflow-patchkit-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn atomic_write_replaces_content_without_temp_leftovers() {
+        let dir = temp_dir("atomic");
+        let target = dir.join("nested/settings.json");
+        write_file_atomic(&target, b"first").expect("first write");
+        write_file_atomic(&target, b"second").expect("second write");
+        assert_eq!(fs::read(&target).expect("read"), b"second");
+        let leftovers: Vec<String> = fs::read_dir(target.parent().expect("parent"))
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_symlink_and_preserves_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = temp_dir("symlink");
+        let target = dir.join("real.json");
+        fs::write(&target, b"old").expect("seed");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let link = dir.join("config.json");
+        symlink(&target, &link).expect("symlink");
+        write_file_atomic(&link, b"new").expect("write via symlink");
+        assert!(fs::symlink_metadata(&link)
+            .expect("link meta")
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).expect("real read"), b"new");
+        let mode = fs::metadata(&target).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -61,11 +61,9 @@ impl LayerShellConfig {
     pub fn plan_for(&self, region: Option<WidgetRect>) -> LayerShellPlan {
         LayerShellPlan {
             config: *self,
-            input_region: if self.click_through_input {
-                None
-            } else {
-                region
-            },
+            // A supplied card rectangle always becomes the input region, even
+            // when the overlay is click-through by default.
+            input_region: region,
             click_through: self.click_through_input && region.is_none(),
         }
     }
@@ -256,6 +254,18 @@ pub(crate) fn set_click_through(window: &Window, click_through: bool) -> super::
         }
         Ok(())
     } else {
+        // Reset the X11 input shape to the full window; otherwise a previous
+        // click-through shape keeps the window non-interactive.
+        let size = window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            let full = X11InputShapePlan::card(WidgetRect::new(
+                0,
+                0,
+                size.width,
+                size.height,
+            ));
+            let _ = apply_x11_shape(window, full)?;
+        }
         window
             .set_cursor_hittest(true)
             .map_err(|err| super::platform_error(err.to_string()))
@@ -322,5 +332,10 @@ mod tests {
         let card_plan = interactive.plan_for(Some(rect));
         assert!(!card_plan.click_through);
         assert_eq!(card_plan.input_region, Some(rect));
+        // Default click-through config must still restrict input to the card
+        // while an escalation card is active.
+        let default_card_plan = config.plan_for(Some(rect));
+        assert!(!default_card_plan.click_through);
+        assert_eq!(default_card_plan.input_region, Some(rect));
     }
 }

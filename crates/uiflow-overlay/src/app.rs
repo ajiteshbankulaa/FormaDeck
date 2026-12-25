@@ -263,12 +263,14 @@ impl OverlayApp {
             Ok(None) => return,
             Err(err) => {
                 tracing::warn!(%err, "overlay frame render failed");
+                self.defer_after_frame_error(now, suspended);
                 return;
             }
         };
         if let Some(surface) = self.surface.as_mut() {
             if let Err(err) = present_frame(surface, &frame) {
                 tracing::warn!(%err, "overlay softbuffer present failed");
+                self.defer_after_frame_error(now, suspended);
                 return;
             }
         }
@@ -278,6 +280,16 @@ impl OverlayApp {
         } else {
             self.last_frame_at = None;
         }
+    }
+
+    /// After a render/present error, wait before retrying so a persistent
+    /// failure cannot spin the event loop at full speed.
+    fn defer_after_frame_error(&mut self, now: Instant, suspended: bool) {
+        if suspended {
+            return;
+        }
+        self.controller.record_frame(now, 500);
+        self.last_frame_at = Some(now);
     }
 }
 

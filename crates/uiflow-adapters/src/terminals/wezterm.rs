@@ -83,7 +83,7 @@ impl WezTermAdapter {
         if let Some(existing) = read_optional(&self.config_path)? {
             let stripped = strip_marker_block(&existing, "--");
             if stripped != existing {
-                std::fs::write(&self.config_path, stripped)?;
+                crate::terminals::patchkit::write_file_atomic(&self.config_path, stripped.as_bytes())?;
             }
         }
         Ok(())

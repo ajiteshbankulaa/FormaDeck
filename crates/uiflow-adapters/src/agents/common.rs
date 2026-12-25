@@ -210,15 +210,71 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8], executable: bool) ->
         ".{file_name}.uiflow-{}-{sequence}.tmp",
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    apply_permissions(&tmp, executable, mode)?;
-    if fs::rename(&tmp, &target).is_err() {
-        // Windows can refuse a rename over a file held open by another process.
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp);
-        fs::write(&target, bytes)?;
-        apply_permissions(&target, executable, mode)?;
+        return Err(err.into());
+    }
+    if let Err(err) = apply_permissions(&tmp, executable, mode) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = rename_with_retry(&tmp, &target) {
+        // Never fall back to an in-place overwrite: a locked or failed rename
+        // must leave the previous config untouched.
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
     }
     Ok(())
+}
+
+fn is_transient_rename_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::Interrupted {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 8;
+    let mut delay = std::time::Duration::from_millis(10);
+    let mut last_error = None;
+    for attempt in 0..ATTEMPTS {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_transient_rename_error(&err) => {
+                last_error = Some(err);
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_millis(500));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("rename failed after retries")))
 }
 
 fn apply_permissions(path: &Path, executable: bool, existing_mode: Option<u32>) -> CoreResult<()> {

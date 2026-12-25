@@ -138,10 +138,7 @@ impl WindowsTerminalAdapter {
                 }],
             )?;
             if cleaned != current {
-                if let Some(parent) = self.settings_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&self.settings_path, cleaned)?;
+                crate::terminals::patchkit::write_file_atomic(&self.settings_path, cleaned.as_bytes())?;
             }
         }
         remove_file_if_exists(&self.shader_path())
