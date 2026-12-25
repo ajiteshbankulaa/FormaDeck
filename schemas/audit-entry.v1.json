@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formadeck.dev/schemas/audit-entry.v1.json",
+  "title": "FormaDeck Audit Ledger Entry v1",
+  "description": "Frozen SHA-256 hash-chained audit ledger entry with optional Ed25519 attestation signature.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "seq",
+    "timestamp_rfc3339",
+    "actor",
+    "action",
+    "target",
+    "capability_tier",
+    "decision",
+    "policy_id",
+    "reason",
+    "metadata",
+    "prev_hash",
+    "entry_hash",
+    "signature_ed25519"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "timestamp_rfc3339": { "type": "string", "minLength": 1 },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "session_id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["user", "agent", "workflow", "policy_engine", "system"] },
+        "id": { "type": "string", "minLength": 1 },
+        "session_id": { "type": ["string", "null"] }
+      }
+    },
+    "action": { "type": "string", "minLength": 1 },
+    "target": { "type": "string", "minLength": 1 },
+    "capability_tier": { "type": "string", "enum": ["L1_THEME", "L2_WORKFLOW", "L3_SHIM"] },
+    "decision": { "type": "string", "enum": ["allow", "deny", "escalated", "error"] },
+    "policy_id": { "type": ["string", "null"] },
+    "reason": { "type": "string" },
+    "metadata": { "type": "object" },
+    "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "entry_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "signature_ed25519": { "type": ["string", "null"], "pattern": "^[0-9a-f]{128}$" }
+  }
+}

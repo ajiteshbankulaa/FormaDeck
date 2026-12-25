@@ -1,0 +1,14 @@
+[package]
+name = "uiflow-overlay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FormaDeck transparent desktop companion overlay using winit and softbuffer (Agent F)."
+
+[dependencies]
+uiflow-core.workspace = true
+winit.workspace = true
+softbuffer.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

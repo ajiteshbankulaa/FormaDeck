@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formadeck.dev/schemas/org-policy.v1.json",
+  "title": "FormaDeck Enterprise Org Policy v1",
+  "description": "Frozen Ed25519-signed HOOTL enterprise policy defining autonomy ceilings, policy rules, escalation channels, and audit requirements.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "policy_id",
+    "org_id",
+    "version",
+    "issued_at",
+    "expires_at",
+    "autonomy_ceiling",
+    "rules",
+    "escalation_channels",
+    "audit",
+    "signature"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "policy_id": { "type": "string", "minLength": 1 },
+    "org_id": { "type": "string", "minLength": 1 },
+    "version": { "type": "integer", "minimum": 1 },
+    "issued_at": { "type": "string", "minLength": 1 },
+    "expires_at": { "type": ["string", "null"] },
+    "autonomy_ceiling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_capability_tier",
+        "hootl_mode",
+        "allowed_targets",
+        "denied_targets",
+        "allowed_registries",
+        "require_signed_packages",
+        "allow_unsigned_local_dev"
+      ],
+      "properties": {
+        "max_capability_tier": { "type": "string", "enum": ["L1_THEME", "L2_WORKFLOW", "L3_SHIM"] },
+        "hootl_mode": { "type": "string", "enum": ["observe_only", "approve_l3", "bounded_autonomous", "full_lockdown"] },
+        "allowed_targets": { "type": "array", "items": { "type": "string" } },
+        "denied_targets": { "type": "array", "items": { "type": "string" } },
+        "allowed_registries": { "type": "array", "items": { "type": "string" } },
+        "require_signed_packages": { "type": "boolean" },
+        "allow_unsigned_local_dev": { "type": "boolean" }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "effect", "capability_tier", "action_pattern", "reason"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "effect": { "type": "string", "enum": ["allow", "deny", "escalate"] },
+          "capability_tier": { "type": "string", "enum": ["L1_THEME", "L2_WORKFLOW", "L3_SHIM"] },
+          "action_pattern": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "escalation_channels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "target", "severity_min", "timeout_secs", "fallback_effect"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["webhook", "slack", "pagerduty", "email", "local_prompt"] },
+          "target": { "type": "string", "minLength": 1 },
+          "severity_min": { "type": "string", "enum": ["debug", "info", "warn", "error", "critical"] },
+          "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 86400 },
+          "fallback_effect": { "type": "string", "enum": ["allow", "deny", "escalate"] }
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "retention_days", "hash_algorithm", "remote_sink_url"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "retention_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+        "hash_algorithm": { "type": "string", "const": "sha256" },
+        "remote_sink_url": { "type": ["string", "null"] }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key_id", "algorithm", "public_key_hex", "signature_hex", "signed_payload_sha256"],
+      "properties": {
+        "key_id": { "type": "string", "minLength": 1 },
+        "algorithm": { "type": "string", "const": "ed25519" },
+        "public_key_hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "signature_hex": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+        "signed_payload_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

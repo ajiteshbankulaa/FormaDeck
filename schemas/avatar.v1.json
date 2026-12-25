@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formadeck.dev/schemas/avatar.v1.json",
+  "title": "FormaDeck Avatar Manifest v1",
+  "description": "Frozen Avatar Model Hub contract supporting sprite_sheet_8x9 (Petdex), clawd_theme, animated_frames (WebP/APNG), vector_lottie, vrm_3d, and live2d.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "author",
+    "version",
+    "license",
+    "format",
+    "states",
+    "hit_box",
+    "integrity"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "author": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "license": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "format": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "sheet_path", "columns", "rows", "frame_width", "frame_height", "fps"],
+          "properties": {
+            "type": { "type": "string", "const": "sprite_sheet_8x9" },
+            "sheet_path": { "type": "string", "minLength": 1 },
+            "columns": { "type": "integer", "const": 8 },
+            "rows": { "type": "integer", "const": 9 },
+            "frame_width": { "type": "integer", "minimum": 1 },
+            "frame_height": { "type": "integer", "minimum": 1 },
+            "fps": { "type": "integer", "minimum": 1, "maximum": 120 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "manifest_path", "palette_variant"],
+          "properties": {
+            "type": { "type": "string", "const": "clawd_theme" },
+            "manifest_path": { "type": "string", "minLength": 1 },
+            "palette_variant": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "container", "asset_path", "fps", "loop_mode"],
+          "properties": {
+            "type": { "type": "string", "const": "animated_frames" },
+            "container": { "type": "string", "enum": ["webp", "apng"] },
+            "asset_path": { "type": "string", "minLength": 1 },
+            "fps": { "type": "integer", "minimum": 1, "maximum": 120 },
+            "loop_mode": { "type": "string", "enum": ["loop", "once", "ping_pong"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "lottie_path", "renderer_hint"],
+          "properties": {
+            "type": { "type": "string", "const": "vector_lottie" },
+            "lottie_path": { "type": "string", "minLength": 1 },
+            "renderer_hint": { "type": "string", "enum": ["svg", "canvas", "skia"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "vrm_path", "spec_version", "spring_bones"],
+          "properties": {
+            "type": { "type": "string", "const": "vrm_3d" },
+            "vrm_path": { "type": "string", "minLength": 1 },
+            "spec_version": { "type": "string", "enum": ["0.x", "1.0"] },
+            "spring_bones": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "model_json_path", "cubism_version", "physics_enabled"],
+          "properties": {
+            "type": { "type": "string", "const": "live2d" },
+            "model_json_path": { "type": "string", "minLength": 1 },
+            "cubism_version": { "type": "integer", "minimum": 3, "maximum": 5 },
+            "physics_enabled": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "states": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "thinking",
+          "working",
+          "success",
+          "warning",
+          "error",
+          "waiting_approval",
+          "sleeping"
+        ]
+      }
+    },
+    "hit_box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "anchor_x", "anchor_y"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "anchor_x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "anchor_y": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "signature_ed25519": { "type": ["string", "null"], "pattern": "^[0-9a-f]{128}$" }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/uiflow-core",
+    "crates/uiflow-engine",
+    "crates/uiflow-adapters",
+    "crates/uiflow-assets",
+    "crates/uiflow-control",
+    "crates/uiflow-overlay",
+    "crates/uiflow-app",
+]
+exclude = [
+    "apps/uiflow-studio/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/ajiteshbankulaa/FormaDeck"
+
+[workspace.dependencies]
+# Internal workspace crates
+uiflow-core = { path = "crates/uiflow-core" }
+uiflow-engine = { path = "crates/uiflow-engine" }
+uiflow-adapters = { path = "crates/uiflow-adapters" }
+uiflow-assets = { path = "crates/uiflow-assets" }
+uiflow-control = { path = "crates/uiflow-control" }
+uiflow-overlay = { path = "crates/uiflow-overlay" }
+
+# Approved standard ecosystem crates only
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+jsonc-parser = "0.26"
+toml_edit = "0.22"
+ed25519-dalek = "2"
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+portable-pty = "0.9"
+winit = "0.30"
+softbuffer = "0.4"
+thiserror = "2"
+tracing = "0.1"

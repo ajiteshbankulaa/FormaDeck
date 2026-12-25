@@ -1,0 +1,23 @@
+# Rust build outputs
+/target
+**/*.rs.bk
+
+# Node / Frontend / Tauri
+apps/uiflow-studio/node_modules
+apps/uiflow-studio/dist
+apps/uiflow-studio/src-tauri/target
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

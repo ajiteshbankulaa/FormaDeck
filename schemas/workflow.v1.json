@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formadeck.dev/schemas/workflow.v1.json",
+  "title": "FormaDeck Workflow Manifest v1",
+  "description": "Frozen L2_WORKFLOW declarative modes and event->action rules plus opt-in L3_SHIM command definitions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "description",
+    "version",
+    "capability_tier",
+    "modes",
+    "rules",
+    "shims"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "description": { "type": "string", "maxLength": 1000 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "capability_tier": { "type": "string", "enum": ["L2_WORKFLOW", "L3_SHIM"] },
+    "modes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "theme_id", "avatar_id", "enter_actions", "exit_actions"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "theme_id": { "type": ["string", "null"] },
+          "avatar_id": { "type": ["string", "null"] },
+          "enter_actions": { "type": "array", "items": { "$ref": "#/$defs/workflowAction" } },
+          "exit_actions": { "type": "array", "items": { "$ref": "#/$defs/workflowAction" } }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "on", "when", "do", "cooldown_ms", "requires_tier"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "on": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["event_kind"],
+            "properties": {
+              "event_kind": { "type": "string", "minLength": 1 },
+              "source": { "type": ["string", "null"] },
+              "severity_min": { "type": ["string", "null"], "enum": ["debug", "info", "warn", "error", "critical", null] }
+            }
+          },
+          "when": { "type": ["string", "null"] },
+          "do": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/workflowAction" } },
+          "cooldown_ms": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+          "requires_tier": { "type": "string", "enum": ["L1_THEME", "L2_WORKFLOW", "L3_SHIM"] }
+        }
+      }
+    },
+    "shims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "command",
+          "args",
+          "working_dir",
+          "env_allowlist",
+          "timeout_ms",
+          "opt_in_required",
+          "risk_level",
+          "sandbox_profile"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "working_dir": { "type": ["string", "null"] },
+          "env_allowlist": { "type": "array", "items": { "type": "string" } },
+          "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 3600000 },
+          "opt_in_required": { "type": "boolean", "const": true },
+          "risk_level": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+          "sandbox_profile": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "workflowAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "theme_id"],
+          "properties": {
+            "type": { "type": "string", "const": "apply_theme" },
+            "theme_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "state"],
+          "properties": {
+            "type": { "type": "string", "const": "set_avatar_state" },
+            "state": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "thinking",
+                "working",
+                "success",
+                "warning",
+                "error",
+                "waiting_approval",
+                "sleeping"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "mode_id"],
+          "properties": {
+            "type": { "type": "string", "const": "switch_mode" },
+            "mode_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "title", "message"],
+          "properties": {
+            "type": { "type": "string", "const": "notify" },
+            "title": { "type": "string", "minLength": 1 },
+            "message": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "shim_id"],
+          "properties": {
+            "type": { "type": "string", "const": "run_shim" },
+            "shim_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "reason"],
+          "properties": {
+            "type": { "type": "string", "const": "escalate" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

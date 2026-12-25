@@ -1,0 +1,18 @@
+[package]
+name = "uiflow-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FormaDeck target adapters for terminals, editors, patchers (Agent B) and coding agents (Agent C)."
+
+[dependencies]
+uiflow-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jsonc-parser.workspace = true
+toml_edit.workspace = true
+portable-pty.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

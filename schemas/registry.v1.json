@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formadeck.dev/schemas/registry.v1.json",
+  "title": "FormaDeck Static Registry Index v1",
+  "description": "Frozen GitHub-hosted static package registry index with SHA-256 digests, Ed25519 signatures, capability tier, and marketplace tier.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "registry_id",
+    "name",
+    "base_url",
+    "updated_at",
+    "signing_keys",
+    "packages"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "registry_id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "base_url": { "type": "string", "minLength": 1 },
+    "updated_at": { "type": "string", "minLength": 1 },
+    "signing_keys": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key_id", "public_key_hex", "revoked"],
+        "properties": {
+          "key_id": { "type": "string", "minLength": 1 },
+          "public_key_hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "revoked": { "type": "boolean" }
+        }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "version",
+          "kind",
+          "description",
+          "author",
+          "license",
+          "homepage",
+          "capability_tier",
+          "marketplace_tier",
+          "download_url",
+          "size_bytes",
+          "sha256",
+          "signature_ed25519",
+          "key_id",
+          "min_app_version",
+          "tags"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+          "name": { "type": "string", "minLength": 1 },
+          "version": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["theme", "avatar", "workflow", "bundle"] },
+          "description": { "type": "string" },
+          "author": { "type": "string", "minLength": 1 },
+          "license": { "type": "string", "minLength": 1 },
+          "homepage": { "type": ["string", "null"] },
+          "capability_tier": { "type": "string", "enum": ["L1_THEME", "L2_WORKFLOW", "L3_SHIM"] },
+          "marketplace_tier": { "type": "string", "enum": ["community_free", "verified_oss", "pro", "enterprise"] },
+          "download_url": { "type": "string", "minLength": 1 },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "signature_ed25519": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+          "key_id": { "type": "string", "minLength": 1 },
+          "min_app_version": { "type": "string", "minLength": 1 },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
