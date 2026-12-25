@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FormaDeck HOOTL policy evaluator, hash-chained audit ledger, escalation transports, and local control API (Agent E)."
+description = "FormaDeck HOOTL policy evaluator, hash-chained audit ledger, escalation transports, and local control API."
 
 [dependencies]
 uiflow-core.workspace = true

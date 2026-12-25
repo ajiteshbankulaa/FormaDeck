@@ -1,4 +1,4 @@
-//! FormaDeck Control Plane (`uiflow-control`) — owned by Agent E in Wave 1.
+//! FormaDeck Control Plane (`uiflow-control`).
 //!
 //! Provides:
 //! - `events`: authenticated loopback HTTP event ingestion (`axum` on

@@ -1,4 +1,4 @@
-//! FormaDeck Overlay (`uiflow-overlay`) — owned by Agent F in Wave 1.
+//! FormaDeck Overlay (`uiflow-overlay`).
 //!
 //! Renders desktop companion avatars via `winit` + `softbuffer` with
 //! cross-OS transparent click-through windowing, an interactive HOOTL

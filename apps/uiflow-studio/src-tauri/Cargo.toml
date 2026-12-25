@@ -3,7 +3,7 @@ name = "uiflow-studio-tauri"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Tauri v2 host skeleton for FormaDeck Studio (wired by Agent G in Wave 2)."
+description = "Tauri v2 host for FormaDeck Studio."
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

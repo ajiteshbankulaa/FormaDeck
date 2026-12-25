@@ -664,7 +664,7 @@ fn tinted_file_import_and_strict_parser_rejections() {
 
 #[test]
 fn avatar_model_clip_helpers_are_consistent() {
-    // Sanity check the shared AvatarModel helpers used by Wave 2 UI code.
+    // Sanity check the shared AvatarModel helpers used by UI code.
     let model: AvatarModel = import_petdex_files(
         &pet_json("helper-pet", None, "spritesheet.png"),
         "spritesheet.png",

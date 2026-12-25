@@ -19,7 +19,7 @@ use crate::paths::ensure_safe_relative_path;
 pub const MAX_ARCHIVE_ENTRIES: usize = 512;
 
 /// File extensions rejected anywhere in an archive (case-insensitive).
-/// The first ten are required by the Wave 1 contract; the rest are added for defense in depth.
+/// Covers executable scripts, native libraries, bytecode, and shortcut formats.
 pub const FORBIDDEN_EXTENSIONS: &[&str] = &[
     "sh", "ps1", "bat", "exe", "dll", "so", "dylib", "js", "py", "wasm", "cmd", "com", "scr", "msi",
     "vbs", "jse", "wsf", "jar", "lnk",

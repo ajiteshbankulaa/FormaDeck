@@ -2486,6 +2486,7 @@ dependencies = [
  "axum",
  "chacha20poly1305",
  "ed25519-dalek",
+ "portable-pty",
  "serde",
  "serde_json",
  "sha2",

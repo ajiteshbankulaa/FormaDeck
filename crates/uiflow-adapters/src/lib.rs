@@ -1,9 +1,6 @@
 //! FormaDeck Adapters (`uiflow-adapters`).
 //!
-//! IMPORTANT — PRE-WIRED FOR ZERO MERGE CONFLICTS:
-//! - Agent B owns `src/terminals/**`, `src/editors/**`, and `src/patchers/**`.
-//! - Agent C owns `src/agents/**`.
-//! - NEITHER Agent B nor Agent C may edit `src/lib.rs` during Wave 1.
+//! Aggregates target adapters for terminals, editors, patchers, and coding agents.
 
 use std::sync::Arc;
 

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FormaDeck transparent desktop companion overlay using winit and softbuffer (Agent F)."
+description = "FormaDeck transparent desktop companion overlay using winit and softbuffer."
 
 [features]
 default = []

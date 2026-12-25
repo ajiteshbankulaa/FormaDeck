@@ -1,4 +1,4 @@
-//! Golden and behavioural tests for the coding-agent adapters (Agent C).
+//! Golden and behavioural tests for the coding-agent adapters.
 //!
 //! The golden fixtures prove that existing Claude Code, Codex CLI, and Gemini
 //! CLI user hooks are never wiped, reordered, or duplicated on repeated apply.

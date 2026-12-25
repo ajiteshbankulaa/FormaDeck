@@ -1,8 +1,7 @@
-//! Frozen core contracts for FormaDeck (`uiflow-core`).
+//! Core contracts for FormaDeck (`uiflow-core`).
 //!
-//! During Wave 1, this crate is FROZEN. Downstream agents must depend on these
-//! types, traits, error enums, crypto helpers, and testing fixtures without
-//! modifying `crates/uiflow-core/`.
+//! Shared types, traits, error enums, crypto helpers, OSS stubs, and testing
+//! fixtures used across all workspace crates.
 
 use std::future::Future;
 use std::pin::Pin;

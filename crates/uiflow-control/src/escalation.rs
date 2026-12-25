@@ -234,7 +234,7 @@ impl EscalationTransport for LocalIpcEscalationTransport {
     }
 }
 
-/// Backwards-compatible alias for the Wave 0 stub name.
+/// Backwards-compatible alias for [`LocalIpcEscalationTransport`].
 pub type LocalEscalationStub = LocalIpcEscalationTransport;
 
 // ---------------------------------------------------------------------------

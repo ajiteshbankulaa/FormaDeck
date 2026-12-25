@@ -1,4 +1,4 @@
-//! FormaDeck Application (`uiflow-app`) — wired by Agent H in Wave 2.
+//! FormaDeck Application (`uiflow-app`).
 
 use uiflow_adapters::AdapterBundle;
 
@@ -8,8 +8,8 @@ pub fn workspace_status() -> serde_json::Value {
     serde_json::json!({
         "product": "FormaDeck",
         "crate_namespace": "uiflow-*",
+        "version": env!("CARGO_PKG_VERSION"),
         "schema_version": uiflow_core::SCHEMA_VERSION_V1,
-        "adapters_detected": adapters.total_count(),
-        "wave": "0-contract-freeze"
+        "adapters_detected": adapters.total_count()
     })
 }

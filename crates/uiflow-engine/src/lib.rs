@@ -1,4 +1,4 @@
-//! FormaDeck Engine (`uiflow-engine`) — owned by Agent A in Wave 1.
+//! FormaDeck Engine (`uiflow-engine`).
 //!
 //! Provides:
 //! * [`patcher`] — two-phase WAL [`ConfigPatcher`] with content-addressed backups,

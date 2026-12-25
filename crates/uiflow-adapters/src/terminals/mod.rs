@@ -1,5 +1,4 @@
 //! Terminal adapters (Ghostty, WezTerm, Kitty, Alacritty, Windows Terminal, iTerm2).
-//! Owned by Agent B (`feat/w1-adapters-term-ed`). Do NOT modify `src/lib.rs`.
 
 use std::sync::Arc;
 

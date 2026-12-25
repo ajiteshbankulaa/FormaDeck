@@ -1,5 +1,4 @@
 //! Editor adapters (VS Code, Cursor, Windsurf, Zed, Neovim).
-//! Owned by Agent B (`feat/w1-adapters-term-ed`). Do NOT modify `src/lib.rs`.
 
 use std::sync::Arc;
 

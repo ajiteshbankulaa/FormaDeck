@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FormaDeck declarative workflow state machine, event router, and rule runner (Agent A)."
+description = "FormaDeck declarative workflow state machine, event router, and rule runner."
 
 [dependencies]
 uiflow-core.workspace = true

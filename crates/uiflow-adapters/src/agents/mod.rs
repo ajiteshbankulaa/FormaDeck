@@ -1,5 +1,5 @@
 //! Coding agent adapters for FormaDeck (Claude Code, OpenCode, Codex CLI,
-//! Gemini CLI, and Freebuff). Owned by Agent C (`feat/w1-adapters-agents`).
+//! Gemini CLI, and Freebuff).
 //!
 //! Each adapter implements [`uiflow_core::TargetAdapter`], applies `L1_THEME`
 //! changes without destroying existing user configuration, and wires lifecycle

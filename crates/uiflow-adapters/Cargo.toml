@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FormaDeck target adapters for terminals, editors, patchers (Agent B) and coding agents (Agent C)."
+description = "FormaDeck target adapters for terminals, editors, patchers, and coding agents."
 
 [dependencies]
 uiflow-core.workspace = true

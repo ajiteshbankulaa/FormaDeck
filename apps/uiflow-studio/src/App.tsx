@@ -22,7 +22,7 @@ export function App() {
       <div className="mx-auto max-w-4xl space-y-8">
         <header className="space-y-3 border-b border-[#263041] pb-6">
           <div className="inline-flex items-center gap-2 rounded-full border border-[#263041] bg-[#121821] px-3 py-1 text-xs font-medium text-[#58a6ff]">
-            Wave 0 &middot; Contracts Frozen &middot; v1.0.0
+            FormaDeck &middot; Schema v1.0.0
           </div>
           <h1 className="text-3xl font-semibold tracking-tight">FormaDeck Studio</h1>
           <p className="max-w-2xl text-sm text-[#8b949e]">

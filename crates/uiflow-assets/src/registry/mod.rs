@@ -124,7 +124,7 @@ pub struct VerifiedPackage {
 
 /// Registry client for GitHub-hosted static `registry.v1.json` indices.
 pub struct StaticRegistryClient {
-    /// Registry index URL (kept public for compatibility with the Wave 0 stub).
+    /// Registry index URL.
     pub index_url: String,
     registry_id: String,
     kind: RegistryKind,

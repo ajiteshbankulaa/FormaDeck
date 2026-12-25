@@ -40,7 +40,7 @@ pub enum OverlayCommand {
     Shutdown,
 }
 
-/// Cheap cloneable handle for Wave 2 app/CLI/Studio to drive the overlay.
+/// Cheap cloneable handle for driving the overlay from the app, CLI, or Studio.
 #[derive(Clone)]
 pub struct OverlayHandle {
     proxy: EventLoopProxy<OverlayCommand>,

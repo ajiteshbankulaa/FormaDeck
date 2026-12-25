@@ -39,7 +39,7 @@ impl OverlayFrame {
     }
 }
 
-/// Headless overlay controller shared by the winit runtime, Wave 2 app/CLI,
+/// Headless overlay controller shared by the winit runtime, app/CLI,
 /// and unit tests.
 #[derive(Debug)]
 pub struct CompanionController {

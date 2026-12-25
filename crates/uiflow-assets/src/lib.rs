@@ -1,4 +1,4 @@
-//! FormaDeck Assets (`uiflow-assets`) — owned by Agent D in Wave 1.
+//! FormaDeck Assets (`uiflow-assets`).
 //!
 //! Provides strict importers for Petdex/Codex, Clawd-on-Desk, and tinted-theming
 //! packages, media and shader validators, curated starter pack loading, and an
