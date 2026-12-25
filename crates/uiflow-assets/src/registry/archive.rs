@@ -21,10 +21,12 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 512;
 /// File extensions rejected anywhere in an archive (case-insensitive).
 /// Covers executable scripts, native libraries, bytecode, and shortcut formats.
 pub const FORBIDDEN_EXTENSIONS: &[&str] = &[
-    "sh", "ps1", "psm1", "psd1", "bat", "exe", "dll", "so", "dylib", "sys", "drv", "ocx",
-    "js", "mjs", "cjs", "py", "rb", "pl", "pm", "php", "lua", "tcl", "wasm", "cmd", "com",
-    "scr", "msi", "msc", "cpl", "vbs", "vbe", "jse", "wsf", "hta", "pif", "scf", "reg", "inf",
-    "jar", "lnk", "url", "desktop", "appimage", "apk", "deb", "rpm", "dmg", "pkg",
+    "sh", "bash", "zsh", "fish", "ksh", "csh", "ps1", "psm1", "psd1", "bat", "exe", "dll",
+    "so", "dylib", "sys", "drv", "ocx", "elf", "js", "mjs", "cjs", "py", "pyc", "pyo", "pyd",
+    "rb", "pl", "pm", "php", "phar", "lua", "tcl", "wasm", "cmd", "com", "scr", "msi", "msc",
+    "cpl", "vbs", "vbe", "jse", "wsf", "hta", "pif", "scf", "reg", "inf", "jar", "war", "class",
+    "node", "jsp", "cgi", "lnk", "url", "desktop", "appimage", "apk", "deb", "rpm", "dmg", "pkg",
+    "action", "command", "workflow", "scpt", "applescript",
 ];
 
 fn archive_error(reason: impl Into<String>) -> AssetsError {
@@ -105,6 +107,22 @@ pub fn has_forbidden_extension(name: &str) -> bool {
         }
     }
     false
+}
+
+/// True when the leading bytes identify an executable binary or script shebang.
+pub(crate) fn has_forbidden_magic(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"#!")
+        || prefix.starts_with(b"MZ")
+        || prefix.starts_with(b"\x7fELF")
+        || prefix.starts_with(b"\0asm")
+        || matches!(
+            prefix,
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+        )
 }
 
 fn validate_entry_path(name: &str, is_dir: bool) -> AssetsResult<PathBuf> {
@@ -197,7 +215,7 @@ fn validate_archive(
                     reason: "special file types (devices, sockets, FIFOs) are not allowed".to_string(),
                 });
             }
-            if !is_dir && file_type == 0o100000 && mode & 0o111 != 0 {
+            if !is_dir && mode & 0o111 != 0 {
                 return Err(AssetsError::ForbiddenFile {
                     path: raw_name,
                     reason: "executable file permissions are not allowed in packages".to_string(),
@@ -217,7 +235,7 @@ fn validate_archive(
             });
         }
         if !is_dir {
-            let mut prefix = [0u8; 2];
+            let mut prefix = [0u8; 4];
             let mut read = 0usize;
             while read < prefix.len() {
                 let n = file.read(&mut prefix[read..]).map_err(|e| {
@@ -228,10 +246,11 @@ fn validate_archive(
                 }
                 read += n;
             }
-            if read == prefix.len() && &prefix == b"#!" {
+            if has_forbidden_magic(&prefix[..read]) {
                 return Err(AssetsError::ForbiddenFile {
                     path: display,
-                    reason: "script shebang files are not allowed in packages".to_string(),
+                    reason: "executable binaries and script shebang files are not allowed in packages"
+                        .to_string(),
                 });
             }
         }

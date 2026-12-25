@@ -1285,5 +1285,12 @@ async fn control_router_fails_closed_for_empty_tokens_and_foreign_hosts() {
     )
     .await;
     assert_eq!(status, 200);
+    // Any loopback address in 127.0.0.0/8 is a valid loopback Host.
+    let status = raw_http_status(
+        server.addr,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.2:17777\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
     server.shutdown().await;
 }

@@ -16,7 +16,6 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use uiflow_core::CoreResult;
 
 use crate::api::require_bearer_auth;
-use crate::events::server::require_loopback_host;
 use crate::mcp::protocol::{
     error_response, parse_request, success_response, RpcError, INTERNAL_ERROR, INVALID_REQUEST,
     LATEST_PROTOCOL_VERSION, PARSE_ERROR, RESOURCE_NOT_FOUND, SUPPORTED_PROTOCOL_VERSIONS,
@@ -27,7 +26,7 @@ use crate::mcp::resources::{
 };
 use crate::mcp::state::ControlPlane;
 use crate::mcp::tools::{call_tool, tool_definitions};
-use crate::util::random_hex;
+use crate::util::{random_hex, require_loopback_host};
 
 /// Streamable HTTP endpoint path.
 pub const MCP_HTTP_PATH: &str = "/mcp";

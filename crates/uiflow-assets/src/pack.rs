@@ -19,7 +19,7 @@ use crate::importers::media::{
 };
 use crate::importers::shader::{validate_shader_file, ShaderLanguage};
 use crate::paths::{ensure_safe_relative_path, resolve_under};
-use crate::registry::archive::has_forbidden_extension;
+use crate::registry::archive::{has_forbidden_extension, has_forbidden_magic};
 use crate::validate::{
     validate_avatar_manifest, validate_theme_manifest, validate_workflow_manifest,
 };
@@ -41,13 +41,21 @@ pub fn bundled_packs_dir() -> PathBuf {
 /// Symlinks and special files (devices, FIFOs, sockets) are rejected before
 /// opening, and the read is capped so a file that grows after the metadata
 /// check cannot exhaust memory.
+fn io_or_not_found(error: std::io::Error, description: &str) -> AssetsError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        AssetsError::NotFound(format!("{description} cannot be read: {error}"))
+    } else {
+        AssetsError::Io(error)
+    }
+}
+
 pub(crate) fn read_bounded_file(
     path: &Path,
     max_bytes: u64,
     description: &str,
 ) -> AssetsResult<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)
-        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+        .map_err(|e| io_or_not_found(e, description))?;
     if metadata.file_type().is_symlink() {
         return Err(AssetsError::ForbiddenFile {
             path: description.to_string(),
@@ -65,12 +73,11 @@ pub(crate) fn read_bounded_file(
             metadata.len()
         )));
     }
-    let file = fs::File::open(path)
-        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+    let file = fs::File::open(path).map_err(|e| io_or_not_found(e, description))?;
     let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| AssetsError::NotFound(format!("{description} cannot be read: {e}")))?;
+        .map_err(|e| io_or_not_found(e, description))?;
     if bytes.len() as u64 > max_bytes {
         return Err(AssetsError::LimitExceeded(format!(
             "{description} grew past the {max_bytes} byte limit while reading"
@@ -314,6 +321,23 @@ fn walk_pack_files(dir: &Path, prefix: &Path, out: &mut Vec<(String, u64)>) -> A
                 return Err(AssetsError::ForbiddenFile {
                     path: display,
                     reason: "executable file extensions are not allowed in packs".to_string(),
+                });
+            }
+            let mut prefix = [0u8; 4];
+            let mut file = fs::File::open(&path)?;
+            let mut read = 0usize;
+            while read < prefix.len() {
+                let n = file.read(&mut prefix[read..])?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            if has_forbidden_magic(&prefix[..read]) {
+                return Err(AssetsError::ForbiddenFile {
+                    path: display,
+                    reason: "executable binaries and script shebang files are not allowed in packs"
+                        .to_string(),
                 });
             }
             out.push((display, entry.metadata()?.len()));

@@ -1,7 +1,5 @@
 //! Strict shader validator: allowlisted fragment-only GLSL/HLSL, under 16 KiB, no `#include`.
 
-use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use crate::error::{AssetsError, AssetsResult};
@@ -235,38 +233,9 @@ pub fn validate_shader_bytes(bytes: &[u8], path: &str) -> AssetsResult<ShaderLan
 /// Read and validate a regular, non-symlink shader file without reading more than 16 KiB.
 pub fn validate_shader_file(path: &Path) -> AssetsResult<ShaderLanguage> {
     let display = path.display().to_string();
-    let metadata = fs::symlink_metadata(path).map_err(|e| {
-        rejected(
-            &display,
-            format!("cannot read shader metadata: {e}"),
-        )
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Err(rejected(
-            &display,
-            "shader must be a regular file, not a symlink",
-        ));
-    }
-    if !metadata.file_type().is_file() {
-        return Err(rejected(&display, "shader path is not a regular file"));
-    }
-    if metadata.len() >= MAX_SHADER_BYTES as u64 {
-        return Err(rejected(
-            &display,
-            format!(
-                "shader file is {} bytes; it must be smaller than 16 KB",
-                metadata.len()
-            ),
-        ));
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    fs::File::open(path)
-        .and_then(|file| {
-            file.take(MAX_SHADER_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| ())
-        })
-        .map_err(|e| rejected(&display, format!("cannot read shader: {e}")))?;
+    let description = format!("shader '{display}'");
+    let bytes = crate::pack::read_bounded_file(path, MAX_SHADER_BYTES as u64 - 1, &description)
+        .map_err(|e| rejected(&display, e.to_string()))?;
     validate_shader_bytes(&bytes, &display)
 }
 

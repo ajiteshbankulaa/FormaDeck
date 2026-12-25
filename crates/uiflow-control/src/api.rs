@@ -19,12 +19,12 @@ use tokio::task::JoinHandle;
 use uiflow_core::{CoreError, CoreResult};
 
 use crate::events::server::{
-    bearer_authorized, build_event_router, load_or_create_token, require_loopback_host,
-    unauthorized_response, MAX_EVENT_BODY_BYTES,
+    bearer_authorized, build_event_router, load_or_create_token, unauthorized_response,
+    MAX_EVENT_BODY_BYTES,
 };
 use crate::mcp::server::{http_router as mcp_http_router, McpServer};
 use crate::mcp::state::ControlPlane;
-use crate::util::{default_admin_token_path, default_token_path};
+use crate::util::{default_admin_token_path, default_token_path, require_loopback_host};
 
 /// Default loopback listen address for the control-plane API.
 pub const DEFAULT_CONTROL_ADDR: &str = "127.0.0.1:17777";
@@ -76,12 +76,12 @@ pub fn build_control_router(
             admin_token.to_string(),
             require_bearer_auth,
         ))
+        .layer(middleware::from_fn(require_loopback_host))
         .with_state(local_state);
     Router::new()
         .merge(event_router)
         .merge(mcp_router)
         .merge(local)
-        .layer(middleware::from_fn(require_loopback_host))
 }
 
 fn bad_request(message: String) -> Response {
