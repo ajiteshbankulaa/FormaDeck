@@ -195,6 +195,37 @@ impl TrustStore {
             .map_err(|_| CoreError::Internal("trust store mutex poisoned".into()))
     }
 
+    /// Re-read the backing file so approvals and revocations made through another
+    /// handle (or by editing the file) are observed before every operation.
+    fn refresh_locked(&self, guard: &mut TrustFile) -> CoreResult<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        match fs::read_to_string(path) {
+            Ok(raw) => {
+                let parsed: TrustFile = serde_json::from_str(&raw).map_err(|err| {
+                    CoreError::Validation(format!("invalid trust store {}: {err}", path.display()))
+                })?;
+                if parsed.version != TRUST_SCHEMA_VERSION {
+                    return Err(CoreError::Validation(format!(
+                        "unsupported trust store version {} in {}",
+                        parsed.version,
+                        path.display()
+                    )));
+                }
+                *guard = parsed;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                *guard = TrustFile {
+                    version: TRUST_SCHEMA_VERSION,
+                    approved: BTreeMap::new(),
+                };
+            }
+            Err(err) => return Err(io_context(path, err)),
+        }
+        Ok(())
+    }
+
     fn persist_locked(&self, file: &TrustFile) -> CoreResult<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -239,6 +270,7 @@ impl TrustStore {
             revoked_reason: None,
         };
         let mut guard = self.lock()?;
+        self.refresh_locked(&mut guard)?;
         guard.approved.insert(shim.id.clone(), entry.clone());
         self.persist_locked(&guard)?;
         Ok(entry)
@@ -257,6 +289,7 @@ impl TrustStore {
         revoked_at_rfc3339: &str,
     ) -> CoreResult<bool> {
         let mut guard = self.lock()?;
+        self.refresh_locked(&mut guard)?;
         let Some(entry) = guard.approved.get_mut(shim_id) else {
             return Ok(false);
         };
@@ -281,6 +314,7 @@ impl TrustStore {
     pub fn check_at(&self, shim: &ShimCommand, now_rfc3339: &str) -> CoreResult<TrustCheck> {
         let digest = shim_command_digest(shim);
         let mut guard = self.lock()?;
+        self.refresh_locked(&mut guard)?;
         let Some(existing) = guard.approved.get(&shim.id).cloned() else {
             return Ok(TrustCheck {
                 approved: false,
@@ -326,13 +360,15 @@ impl TrustStore {
 
     /// Fetch a copy of one entry.
     pub fn entry(&self, shim_id: &str) -> CoreResult<Option<TrustEntry>> {
-        let guard = self.lock()?;
+        let mut guard = self.lock()?;
+        self.refresh_locked(&mut guard)?;
         Ok(guard.approved.get(shim_id).cloned())
     }
 
     /// Fetch all entries sorted by shim id.
     pub fn entries(&self) -> CoreResult<Vec<TrustEntry>> {
-        let guard = self.lock()?;
+        let mut guard = self.lock()?;
+        self.refresh_locked(&mut guard)?;
         Ok(guard.approved.values().cloned().collect())
     }
 }
@@ -443,6 +479,33 @@ mod tests {
         let mut changed_env = shim.clone();
         changed_env.env_allowlist.push("SECRET".into());
         assert_ne!(a, shim_command_digest(&changed_env));
+    }
+
+    #[test]
+    fn separate_handles_observe_approvals_and_revocations() {
+        let shim = testing::sample_workflow().shims.remove(0);
+        let path = temp_path("separate-handles");
+        let approver = TrustStore::open(&path).expect("open a");
+        let watcher = TrustStore::open(&path).expect("open b");
+        approver
+            .approve_at(&shim, "2026-12-25T16:00:00Z")
+            .expect("approve");
+        // The second handle was opened before the approval and must still see it.
+        let check = watcher.check(&shim).expect("check watcher");
+        assert!(check.approved);
+        assert_eq!(check.status, TrustStatus::Approved);
+
+        let mut changed = shim.clone();
+        changed.args.push("--all-features".into());
+        let revoked = approver.check(&changed).expect("check changed");
+        assert!(!revoked.approved);
+        assert!(matches!(revoked.status, TrustStatus::AutoRevoked { .. }));
+
+        // The revocation persisted by one handle is enforced by the other handle.
+        let check = watcher.check(&shim).expect("check after revoke");
+        assert!(!check.approved);
+        assert!(matches!(check.status, TrustStatus::Revoked { .. }));
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 
     #[test]

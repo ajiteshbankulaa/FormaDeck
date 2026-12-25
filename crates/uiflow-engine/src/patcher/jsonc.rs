@@ -132,17 +132,32 @@ fn set_in_object(
         None => return Err(CoreError::Validation("patch path must not be empty".into())),
     };
     for (idx, segment) in parents.iter().enumerate() {
+        let remaining_flat = segments[idx..].join(".");
         match current.get(segment) {
             Some(prop) => match &prop.value {
                 JsoncValue::Object(child) => current = child,
                 _ => {
+                    // Flat dotted keys (for example VS Code's `"editor.tabSize": 2`)
+                    // take priority over recreating a conflicting scalar parent.
+                    if remaining_flat != *segment {
+                        if let Some(flat) = current.get(&remaining_flat) {
+                            let range = flat.value.range();
+                            return replace_value_at(text, range.start, range.end, value);
+                        }
+                    }
                     return Err(CoreError::Validation(format!(
                         "JSONC path segment '{}' is not an object",
                         segments[..=idx].join(".")
-                    )))
+                    )));
                 }
             },
             None => {
+                // If no nested object exists but a flat dotted key does, update that key
+                // in place instead of inserting a duplicate nested object.
+                if let Some(flat) = current.get(&remaining_flat) {
+                    let range = flat.value.range();
+                    return replace_value_at(text, range.start, range.end, value);
+                }
                 let nested = build_nested(&segments[idx + 1..], value);
                 return insert_property(text, current, segment, &nested);
             }
@@ -151,19 +166,23 @@ fn set_in_object(
 
     if let Some(prop) = current.get(leaf_segments) {
         let range = prop.value.range();
-        let serialized = serde_json::to_string(value)?;
-        if text.get(range.start..range.end) == Some(serialized.as_str()) {
-            return Ok(text.to_string());
-        }
-        let mut out = String::with_capacity(text.len() + serialized.len());
-        out.push_str(&text[..range.start]);
-        out.push_str(&serialized);
-        out.push_str(&text[range.end..]);
-        verify_parse(&out)?;
-        return Ok(out);
+        return replace_value_at(text, range.start, range.end, value);
     }
 
     insert_property(text, current, leaf_segments, value)
+}
+
+fn replace_value_at(text: &str, start: usize, end: usize, value: &Value) -> CoreResult<String> {
+    let serialized = serde_json::to_string(value)?;
+    if text.get(start..end) == Some(serialized.as_str()) {
+        return Ok(text.to_string());
+    }
+    let mut out = String::with_capacity(text.len() + serialized.len());
+    out.push_str(&text[..start]);
+    out.push_str(&serialized);
+    out.push_str(&text[end..]);
+    verify_parse(&out)?;
+    Ok(out)
 }
 
 fn build_nested(segments: &[String], leaf: &Value) -> Value {
@@ -304,17 +323,38 @@ fn remove_key(text: &str, path: &str) -> CoreResult<String> {
         None => return Err(CoreError::Validation("patch path must not be empty".into())),
     };
     for (idx, segment) in parents.iter().enumerate() {
+        let remaining_flat = segments[idx..].join(".");
         match current.get(segment) {
             Some(prop) => match &prop.value {
                 JsoncValue::Object(child) => current = child,
                 _ => {
+                    if remaining_flat != *segment {
+                        if let Some(index) = current
+                            .properties
+                            .iter()
+                            .position(|prop| prop.name.as_str() == remaining_flat)
+                        {
+                            return remove_property(text, current, index);
+                        }
+                    }
                     return Err(CoreError::Validation(format!(
                         "JSONC path segment '{}' is not an object",
                         segments[..=idx].join(".")
-                    )))
+                    )));
                 }
             },
-            None => return Ok(text.to_string()),
+            None => {
+                if remaining_flat != *segment {
+                    if let Some(index) = current
+                        .properties
+                        .iter()
+                        .position(|prop| prop.name.as_str() == remaining_flat)
+                    {
+                        return remove_property(text, current, index);
+                    }
+                }
+                return Ok(text.to_string());
+            }
         }
     }
     let Some(index) = current
@@ -324,7 +364,10 @@ fn remove_key(text: &str, path: &str) -> CoreResult<String> {
     else {
         return Ok(text.to_string());
     };
+    remove_property(text, current, index)
+}
 
+fn remove_property(text: &str, current: &Object<'_>, index: usize) -> CoreResult<String> {
     let prop = &current.properties[index];
     let prev = index.checked_sub(1).and_then(|i| current.properties.get(i));
     let object_span = current.range;
@@ -544,6 +587,27 @@ mod tests {
             .expect("replace last key without comma");
         assert!(out.contains("\"enabled\": false"));
         verify_parse(&out).expect("valid JSONC");
+    }
+
+    #[test]
+    fn updates_and_removes_existing_flat_dotted_keys_surgically() {
+        let flat = "{\n  // user setting\n  \"editor.tabSize\": 2,\n  \"theme\": \"old\"\n}\n";
+        let updated = JsoncPatcher
+            .set_key(flat, "editor.tabSize", &json!(4))
+            .expect("flat update");
+        assert!(updated.contains("// user setting"));
+        assert!(updated.contains("\"editor.tabSize\": 4,"));
+        assert!(!updated.contains("\"editor\": {"));
+        assert!(updated.contains("\"theme\": \"old\""));
+        verify_parse(&updated).expect("valid JSONC");
+
+        let removed = JsoncPatcher
+            .remove_key(flat, "editor.tabSize")
+            .expect("flat remove");
+        assert!(removed.contains("// user setting"));
+        assert!(!removed.contains("editor.tabSize"));
+        assert!(removed.contains("\"theme\": \"old\""));
+        verify_parse(&removed).expect("valid JSONC");
     }
 
     #[test]

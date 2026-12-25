@@ -536,6 +536,19 @@ async fn end_to_end_workflow_skills_and_trust_flow() {
         .join(".claude/skills/focus-build/SKILL.md")
         .is_file());
     assert!(home_path.join(".claude/commands/check-status.md").is_file());
+    for skill_path in [
+        ".claude/skills/focus-build/SKILL.md",
+        ".config/opencode/skills/focus-build/SKILL.md",
+        ".agents/skills/focus-build/SKILL.md",
+    ] {
+        let text = fs::read_to_string(home_path.join(skill_path)).expect("skill text");
+        assert!(
+            text.starts_with("---\n"),
+            "{skill_path} must start with frontmatter"
+        );
+        assert!(text.contains("\n---\n<!-- uiflow:managed sha256="));
+        assert!(ManagedFile::inspect(&text).intact);
+    }
     assert!(home_path
         .join(".config/opencode/skills/focus-build/SKILL.md")
         .is_file());
@@ -658,6 +671,88 @@ async fn end_to_end_workflow_skills_and_trust_flow() {
         raw_trust["approved"]["run-tests"]["revoked"],
         serde_json::Value::Bool(true)
     );
+}
+
+#[test]
+fn rollback_refuses_superseded_modified_and_aborted_transactions() {
+    let tmp = TempDir::new("rollback-conflicts");
+    let patcher =
+        ConfigPatcher::new(tmp.join("uiflow-home")).with_retry_policy(1, Duration::from_millis(1));
+    let file = tmp.join("work/app.conf");
+    write(&file, b"v0");
+
+    let tx1 = patcher
+        .apply_transaction(&[FileOperation::write_text(&file, "v1")])
+        .expect("tx1");
+    let tx2 = patcher
+        .apply_transaction(&[FileOperation::write_text(&file, "v2")])
+        .expect("tx2");
+
+    // tx1 is superseded by tx2 on the same target and must not clobber tx2.
+    let err = patcher
+        .undo(&tx1.tx_id)
+        .expect_err("superseded undo must fail");
+    assert!(
+        err.to_string().contains("newer committed transaction"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(fs::read_to_string(&file).expect("read"), "v2");
+
+    // Manual edits after the latest transaction block rollback until reverted.
+    write(&file, b"v2-manual");
+    let err = patcher.undo_last().expect_err("modified target must fail");
+    assert!(
+        err.to_string().contains("modified after the transaction"),
+        "unexpected error: {err}"
+    );
+    write(&file, b"v2");
+    let outcome = patcher.undo_last().expect("undo tx2");
+    assert_eq!(outcome.tx_id, tx2.tx_id);
+    assert_eq!(fs::read_to_string(&file).expect("read"), "v1");
+    let outcome = patcher.undo(&tx1.tx_id).expect("undo tx1");
+    assert_eq!(outcome.tx_id, tx1.tx_id);
+    assert_eq!(fs::read_to_string(&file).expect("read"), "v0");
+
+    // An aborted transaction was already compensated and cannot be rolled back.
+    let target = tmp.join("work/aborted.conf");
+    write(&target, b"before");
+    let backup_dir = patcher.backup_dir("tx-aborted");
+    fs::create_dir_all(&backup_dir).expect("backup dir");
+    let backup = backup_dir.join(format!("{}.bak", sha256_hex(b"before")));
+    write(&backup, b"before");
+    let begin = JournalRecord::Begin {
+        tx_id: "tx-aborted".to_string(),
+        timestamp_rfc3339: "2026-12-25T16:00:00Z".to_string(),
+        entries: vec![JournalEntry {
+            target_path: target.clone(),
+            existed_before: true,
+            original_sha256: Some(sha256_hex(b"before")),
+            backup_path: Some(backup),
+            new_sha256: Some(sha256_hex(b"after")),
+            staged_path: None,
+        }],
+    };
+    let abort = JournalRecord::Abort {
+        tx_id: "tx-aborted".to_string(),
+        timestamp_rfc3339: "2026-12-25T16:00:01Z".to_string(),
+        reason: "simulated failure".to_string(),
+    };
+    fs::create_dir_all(patcher.state_dir()).expect("state dir");
+    let mut journal = fs::read_to_string(patcher.journal_path()).unwrap_or_default();
+    journal.push_str(&serde_json::to_string(&begin).expect("begin"));
+    journal.push('\n');
+    journal.push_str(&serde_json::to_string(&abort).expect("abort"));
+    journal.push('\n');
+    fs::write(patcher.journal_path(), journal).expect("write journal");
+    let err = patcher
+        .undo("tx-aborted")
+        .expect_err("aborted rollback must fail");
+    assert!(
+        err.to_string().contains("aborted"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(fs::read_to_string(&target).expect("read"), "before");
+    assert!(patcher.recover_incomplete().expect("recover").is_empty());
 }
 
 #[test]

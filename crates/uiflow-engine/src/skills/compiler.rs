@@ -513,7 +513,7 @@ impl SkillCompiler {
         target: TargetAgent,
         workflow: &WorkflowManifest,
     ) -> CoreResult<CompiledSkill> {
-        workflow.validate()?;
+        crate::workflows::validate_workflow(workflow)?;
         let slug = validate_slug(&workflow.id)?;
         let raw = render_workflow_skill_source(workflow);
         let source = SkillSource {
@@ -541,14 +541,23 @@ fn read_text(path: &Path) -> CoreResult<String> {
 }
 
 /// Validate a canonical slug and return it unchanged.
+///
+/// Slugs must be valid Agent Skills names in every target harness: lowercase
+/// ASCII letters/digits separated by single hyphens, with no leading or trailing
+/// hyphen (for example `focus-build`).
 pub fn validate_slug(slug: &str) -> CoreResult<String> {
-    let mut chars = slug.chars();
-    let first_ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit());
-    let rest_ok =
-        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
-    if !first_ok || !rest_ok || slug.len() > 64 {
+    let is_boundary = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let valid = !slug.is_empty()
+        && slug.len() <= 64
+        && slug.as_bytes().first().is_some_and(is_boundary)
+        && slug.as_bytes().last().is_some_and(is_boundary)
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !slug.contains("--");
+    if !valid {
         return Err(CoreError::Validation(format!(
-            "invalid skill/command slug '{slug}': expected [a-z0-9][a-z0-9._-]{{0,63}}"
+            "invalid skill/command slug '{slug}': expected lowercase letters/digits separated by single hyphens (for example 'focus-build'), max 64 chars"
         )));
     }
     Ok(slug.to_string())
@@ -585,13 +594,13 @@ fn compile_source(source: &SkillSource, target: TargetAgent) -> CoreResult<Compi
                 target.skill_rel_path(&source.slug),
                 render_skill_markdown(source, &parts, &description),
                 HeaderStyle::HtmlComment,
-                false,
+                true,
             ),
             SourceKind::Command => (
                 target.command_rel_path(&source.slug),
                 render_command_markdown(&parts, &description),
                 HeaderStyle::HtmlComment,
-                false,
+                true,
             ),
         },
     };
@@ -776,13 +785,17 @@ mod tests {
         assert_eq!(skill.filename, ".claude/skills/focus-build/SKILL.md");
         assert_eq!(skill.target_agent, "claude-code");
         assert_eq!(skill.capability_tier, CapabilityTier::L2Workflow);
-        assert!(skill.content.starts_with("<!-- uiflow:managed sha256="));
+        // Harnesses only parse YAML frontmatter when `---` is line 1, so the managed
+        // header sits directly after the frontmatter block.
+        assert!(skill.content.starts_with("---\n"));
+        assert!(skill.content.contains("\n---\n<!-- uiflow:managed sha256="));
         assert!(skill.content.contains("name: focus-build"));
         assert!(skill
             .content
             .contains("description: Enter deep work when a build starts."));
         let inspection = ManagedFile::inspect(&skill.content);
         assert!(inspection.managed && inspection.intact);
+        assert!(inspection.payload.starts_with("---\n"));
         assert_eq!(
             inspection.sha256,
             Some(ManagedFile::inspect(&skill.content).sha256.expect("sha"))
@@ -794,11 +807,20 @@ mod tests {
             .find(|a| a.id.contains("command/"))
             .expect("command");
         assert_eq!(command.filename, ".claude/commands/check-status.md");
+        assert!(command.content.starts_with("---\n"));
+        assert!(command
+            .content
+            .contains("\n---\n<!-- uiflow:managed sha256="));
         assert!(command
             .content
             .contains("description: Show workspace status"));
         assert!(command.content.contains("agent: build"));
         assert!(command.content.ends_with("Report the current status.\n"));
+        let command_inspection = ManagedFile::inspect(&command.content);
+        assert!(command_inspection.managed && command_inspection.intact);
+        assert!(command_inspection
+            .payload
+            .ends_with("Report the current status.\n"));
 
         let _ = fs::remove_dir_all(&home);
     }
@@ -1017,7 +1039,21 @@ mod tests {
         fs::write(home.join(".uiflow/skills/Bad Slug/SKILL.md"), "Body").expect("write");
         assert!(compiler.load_sources().is_err());
         assert!(validate_slug("good-slug").is_ok());
-        assert!(validate_slug("../evil").is_err());
+        assert!(validate_slug("skill2").is_ok());
+        for bad in [
+            "../evil",
+            "",
+            "Bad-Slug",
+            "bad_slug",
+            "bad.slug",
+            "bad--slug",
+            "-bad",
+            "bad-",
+            "has space",
+            "a/b",
+        ] {
+            assert!(validate_slug(bad).is_err(), "slug '{bad}' must be rejected");
+        }
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1033,6 +1069,7 @@ mod tests {
             artifact.filename,
             ".claude/skills/focus-build-loop/SKILL.md"
         );
+        assert!(artifact.content.starts_with("---\n"));
         assert!(artifact.content.contains("name: focus-build-loop"));
         assert!(artifact.content.contains("on-build-error"));
         assert!(ManagedFile::inspect(&artifact.content).intact);

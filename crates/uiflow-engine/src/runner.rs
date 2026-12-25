@@ -502,13 +502,14 @@ impl WorkflowRunner {
             return Ok(());
         }
         let Some(shim) = manifest.shims.iter().find(|shim| shim.id == shim_id) else {
+            ctx.report.blocked_l3 += 1;
             ctx.push_outcome(
                 rule_id,
                 action,
                 L3_TIER,
-                ActionDisposition::Failed {
+                ActionDisposition::Blocked {
                     reason: format!(
-                        "shim '{shim_id}' is not declared in workflow '{}'",
+                        "L3 shim '{shim_id}' is blocked: shim is not declared in workflow '{}'",
                         manifest.id
                     ),
                 },

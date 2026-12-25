@@ -42,7 +42,7 @@ impl ModeMachine {
         self.current_mode_id.as_deref() == Some(mode_id)
     }
 
-    /// Leave the default mode (no-op if a mode is already active).
+    /// Exit the active mode and return to the default (no mode) state.
     pub fn exit(mut self) -> Self {
         self.current_mode_id = None;
         self

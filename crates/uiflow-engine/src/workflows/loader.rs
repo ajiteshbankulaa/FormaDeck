@@ -78,6 +78,31 @@ pub fn load_workflow_dir(root: impl AsRef<Path>) -> CoreResult<Vec<WorkflowManif
 pub fn validate_workflow(manifest: &WorkflowManifest) -> CoreResult<()> {
     manifest.validate()?;
 
+    let mut shim_ids: HashSet<&str> = HashSet::new();
+    for shim in &manifest.shims {
+        if shim.id.trim().is_empty() {
+            return Err(CoreError::Validation("shim id must not be empty".into()));
+        }
+        if !shim_ids.insert(shim.id.as_str()) {
+            return Err(CoreError::Validation(format!(
+                "duplicate shim id '{}'",
+                shim.id
+            )));
+        }
+        if shim.command.trim().is_empty() {
+            return Err(CoreError::Validation(format!(
+                "shim '{}' command must not be empty",
+                shim.id
+            )));
+        }
+        if shim.command.contains(char::is_whitespace) || shim.command.contains(['\0', '\n', '\r']) {
+            return Err(CoreError::Validation(format!(
+                "shim '{}' command must be a single executable token; pass arguments in 'args'",
+                shim.id
+            )));
+        }
+    }
+
     let mut mode_ids: HashSet<&str> = HashSet::new();
     for mode in &manifest.modes {
         if mode.id.trim().is_empty() {
@@ -111,32 +136,13 @@ pub fn validate_workflow(manifest: &WorkflowManifest) -> CoreResult<()> {
                         manifest.capability_tier.as_str()
                     )));
                 }
+                if !shim_ids.contains(shim_id.as_str()) {
+                    return Err(CoreError::Validation(format!(
+                        "mode '{}' references unknown shim '{shim_id}'",
+                        mode.id
+                    )));
+                }
             }
-        }
-    }
-
-    let mut shim_ids: HashSet<&str> = HashSet::new();
-    for shim in &manifest.shims {
-        if shim.id.trim().is_empty() {
-            return Err(CoreError::Validation("shim id must not be empty".into()));
-        }
-        if !shim_ids.insert(shim.id.as_str()) {
-            return Err(CoreError::Validation(format!(
-                "duplicate shim id '{}'",
-                shim.id
-            )));
-        }
-        if shim.command.trim().is_empty() {
-            return Err(CoreError::Validation(format!(
-                "shim '{}' command must not be empty",
-                shim.id
-            )));
-        }
-        if shim.command.contains(char::is_whitespace) || shim.command.contains(['\0', '\n', '\r']) {
-            return Err(CoreError::Validation(format!(
-                "shim '{}' command must be a single executable token; pass arguments in 'args'",
-                shim.id
-            )));
         }
     }
 
@@ -324,6 +330,15 @@ mod tests {
             mode_id: "deep-work".into(),
         }];
         assert!(validate_workflow(&workflow).is_err());
+
+        let mut workflow = sample_workflow();
+        workflow.modes[0].enter_actions = vec![WorkflowAction::RunShim {
+            shim_id: "missing".into(),
+        }];
+        assert!(
+            validate_workflow(&workflow).is_err(),
+            "mode action referencing an unknown shim must be rejected"
+        );
     }
 
     #[test]

@@ -664,15 +664,16 @@ impl ConfigPatcher {
 
     fn rollback_locked(&self, tx_id: &str) -> CoreResult<RollbackOutcome> {
         let records = self.read_journal()?;
-        let history = collect_histories(&records)
-            .into_iter()
-            .find(|(id, _)| id == tx_id)
-            .map(|(_, history)| history)
+        let histories = collect_histories(&records);
+        let position = histories
+            .iter()
+            .position(|(id, _)| id == tx_id)
             .ok_or_else(|| {
                 CoreError::NotFound(format!(
                     "transaction '{tx_id}' was not found in the journal"
                 ))
             })?;
+        let history = &histories[position].1;
         if history.rolled_back {
             return Ok(RollbackOutcome {
                 tx_id: tx_id.to_string(),
@@ -686,6 +687,65 @@ impl ConfigPatcher {
                 "transaction '{tx_id}' has no begin record"
             )));
         }
+        if history.aborted && !history.committed {
+            return Err(CoreError::Validation(format!(
+                "transaction '{tx_id}' was aborted and compensated; nothing to roll back"
+            )));
+        }
+
+        // Refuse to clobber newer committed transactions that touched the same paths.
+        let target_paths: HashSet<&Path> = history
+            .entries
+            .iter()
+            .map(|entry| entry.target_path.as_path())
+            .collect();
+        let mut later_conflicts: Vec<PathBuf> = Vec::new();
+        for (other_id, other) in histories.iter().skip(position + 1) {
+            if other_id == tx_id || !other.begin || !other.committed || other.rolled_back {
+                continue;
+            }
+            for entry in &other.entries {
+                if target_paths.contains(entry.target_path.as_path())
+                    && !later_conflicts.contains(&entry.target_path)
+                {
+                    later_conflicts.push(entry.target_path.clone());
+                }
+            }
+        }
+        if !later_conflicts.is_empty() {
+            let paths = later_conflicts
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(CoreError::Validation(format!(
+                "cannot roll back transaction '{tx_id}': newer committed transaction(s) touched {paths}; undo newer transactions first"
+            )));
+        }
+
+        // For committed transactions, refuse to overwrite files that changed since.
+        if history.committed {
+            for entry in &history.entries {
+                let current = match fs::read(&entry.target_path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(err) => return Err(io_context(&entry.target_path, err)),
+                };
+                let conflict = match (&entry.new_sha256, current) {
+                    (Some(expected), Some(bytes)) => sha256_hex(&bytes) != *expected,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => true,
+                    (None, None) => false,
+                };
+                if conflict {
+                    return Err(CoreError::Validation(format!(
+                        "cannot roll back transaction '{tx_id}': {} was modified after the transaction",
+                        entry.target_path.display()
+                    )));
+                }
+            }
+        }
+
         let mut outcome = RollbackOutcome {
             tx_id: tx_id.to_string(),
             ..RollbackOutcome::default()

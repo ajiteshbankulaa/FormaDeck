@@ -1,7 +1,9 @@
-//! Minimal, lossless-enough YAML frontmatter handling for skill and command files.
+//! Minimal YAML frontmatter handling for skill and command files.
 //!
-//! The compiler only needs single-line `key: value` fields (name, description,
-//! globs, alwaysApply, capability_tier). Unknown lines are preserved verbatim.
+//! The compiler needs `key: value` fields (name, description, globs, alwaysApply,
+//! capability_tier). Block scalars (`|`, `>`, and chomping modifiers) are decoded and
+//! normalized to single-line quoted scalars so rewrites never corrupt them. Unknown
+//! non-field lines are preserved verbatim.
 
 use crate::util::frontmatter_bounds;
 
@@ -18,17 +20,95 @@ pub(crate) struct Frontmatter {
 
 impl Frontmatter {
     pub fn parse(inner: &str) -> Self {
+        let raw_lines: Vec<&str> = inner.lines().map(|l| l.trim_end_matches('\r')).collect();
         let mut lines = Vec::new();
-        for raw_line in inner.lines() {
-            let line = raw_line.trim_end_matches('\r');
+        let mut idx = 0;
+        while idx < raw_lines.len() {
+            let line = raw_lines[idx];
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 lines.push(FrontmatterLine::Raw(line.to_string()));
+                idx += 1;
                 continue;
             }
             match split_field(line) {
-                Some((key, value)) => lines.push(FrontmatterLine::Field { key, value }),
-                None => lines.push(FrontmatterLine::Raw(line.to_string())),
+                Some((key, value)) => {
+                    if let Some((style, chomp)) = block_scalar_header(&value) {
+                        let mut block: Vec<&str> = Vec::new();
+                        let mut next_idx = idx + 1;
+                        while next_idx < raw_lines.len() {
+                            let next = raw_lines[next_idx];
+                            if next.trim().is_empty() {
+                                block.push("");
+                                next_idx += 1;
+                            } else if next.starts_with(' ') || next.starts_with('\t') {
+                                block.push(next);
+                                next_idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let content_indent = block
+                            .iter()
+                            .find(|l| !l.trim().is_empty())
+                            .map(|l| l.bytes().take_while(|b| *b == b' ' || *b == b'\t').count())
+                            .unwrap_or(0);
+                        let mut decoded_lines: Vec<String> = block
+                            .iter()
+                            .map(|l| {
+                                if l.trim().is_empty() {
+                                    String::new()
+                                } else if l.len() >= content_indent {
+                                    l[content_indent..].to_string()
+                                } else {
+                                    l.trim_start().to_string()
+                                }
+                            })
+                            .collect();
+                        while decoded_lines.last().is_some_and(|l| l.is_empty()) {
+                            decoded_lines.pop();
+                        }
+                        let mut decoded = if style == '>' {
+                            let mut out = String::new();
+                            for (i, l) in decoded_lines.iter().enumerate() {
+                                if i > 0 {
+                                    if l.is_empty() {
+                                        out.push('\n');
+                                    } else if decoded_lines[i - 1].is_empty() {
+                                        // The blank line already contributed its newline.
+                                    } else {
+                                        out.push(' ');
+                                    }
+                                }
+                                out.push_str(l);
+                            }
+                            out
+                        } else {
+                            decoded_lines.join("\n")
+                        };
+                        match chomp {
+                            Some('-') => {}
+                            Some('+') => decoded.push('\n'),
+                            _ => {
+                                if !decoded.is_empty() {
+                                    decoded.push('\n');
+                                }
+                            }
+                        }
+                        lines.push(FrontmatterLine::Field {
+                            key,
+                            value: yaml_scalar(&decoded),
+                        });
+                        idx = next_idx;
+                    } else {
+                        lines.push(FrontmatterLine::Field { key, value });
+                        idx += 1;
+                    }
+                }
+                None => {
+                    lines.push(FrontmatterLine::Raw(line.to_string()));
+                    idx += 1;
+                }
             }
         }
         Self { lines }
@@ -102,6 +182,24 @@ impl Frontmatter {
         out.push_str("---\n");
         out
     }
+}
+
+/// Recognize `|`, `>`, and optional chomping/indent indicators (for example `|-`, `>+`).
+fn block_scalar_header(value: &str) -> Option<(char, Option<char>)> {
+    let mut chars = value.chars();
+    let style = chars.next()?;
+    if style != '|' && style != '>' {
+        return None;
+    }
+    let mut chomp = None;
+    for c in chars {
+        match c {
+            '-' | '+' if chomp.is_none() => chomp = Some(c),
+            '1'..='9' => {}
+            _ => return None,
+        }
+    }
+    Some((style, chomp))
 }
 
 fn split_field(line: &str) -> Option<(String, String)> {
@@ -293,6 +391,44 @@ mod tests {
                 .map(unquote_yaml_scalar)
                 .as_deref(),
             Some("Line one with: colon")
+        );
+    }
+
+    #[test]
+    fn parses_block_scalar_descriptions_without_corruption() {
+        let parts = split_source(
+            "---\nname: demo\ndescription: |-\n  First line\n  second line\nother: keep\nfolded: >\n  one\n  two\n\n  three\n---\nBody\n",
+        );
+        let mut fm = parts.frontmatter.expect("frontmatter");
+        assert_eq!(
+            fm.get("description").map(unquote_yaml_scalar).as_deref(),
+            Some("First line\nsecond line")
+        );
+        assert_eq!(
+            fm.get("folded").map(unquote_yaml_scalar).as_deref(),
+            Some("one two\nthree\n")
+        );
+        assert_eq!(fm.get("other"), Some("keep"));
+        fm.set("description", yaml_scalar("clean summary"));
+        let rendered = fm.render();
+        assert!(rendered.contains("description: clean summary\n"));
+        assert!(rendered.contains("other: keep\n"));
+        assert!(!rendered.contains("First line"));
+        let reparsed = Frontmatter::parse(
+            rendered
+                .trim_start_matches("---\n")
+                .trim_end_matches("---\n"),
+        );
+        assert_eq!(
+            reparsed
+                .get("description")
+                .map(unquote_yaml_scalar)
+                .as_deref(),
+            Some("clean summary")
+        );
+        assert_eq!(
+            reparsed.get("folded").map(unquote_yaml_scalar).as_deref(),
+            Some("one two\nthree\n")
         );
     }
 
