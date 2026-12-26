@@ -1,0 +1,181 @@
+import { cn } from "../lib/format";
+import { AESTHETIC_OPTIONS, NAV_LAYOUT_OPTIONS } from "../lib/packs";
+import { useStudio } from "../state/StudioContext";
+import { Icon } from "./icons";
+import { Badge, Button, Eyebrow, IconButton, Toggle } from "./ui";
+
+export function SettingsModal() {
+  const { state, dispatch, refreshDaemon } = useStudio();
+
+  if (!state.settingsOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      onClick={() => dispatch({ type: "setSettingsOpen", open: false })}
+    >
+      <div
+        className="panel flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <Icon name="settings" className="h-4 w-4 text-accent" />
+            <div>
+              <h2 className="text-sm font-semibold text-fg">Settings</h2>
+              <p className="text-[11px] text-muted">
+                Appearance, navigation layout, synced tools, and daemon connection.
+              </p>
+            </div>
+          </div>
+          <IconButton
+            icon="x"
+            label="Close settings"
+            onClick={() => dispatch({ type: "setSettingsOpen", open: false })}
+          />
+        </div>
+
+        <div className="space-y-6 overflow-y-auto p-5">
+          {/* Aesthetic switcher */}
+          <section className="space-y-2.5">
+            <Eyebrow>App Aesthetic</Eyebrow>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {AESTHETIC_OPTIONS.map((opt) => {
+                const active = state.aesthetic === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`aesthetic-${opt.id}`}
+                    onClick={() => dispatch({ type: "setAesthetic", aesthetic: opt.id })}
+                    className={cn(
+                      "rounded-xl border p-3 text-left transition-all",
+                      active
+                        ? "border-accent bg-ink-800 shadow-[0_0_0_1px_var(--fd-accent)]"
+                        : "border-line bg-ink-900 hover:bg-ink-800/70",
+                    )}
+                  >
+                    <div className="flex h-4 overflow-hidden rounded-md border border-black/15">
+                      {opt.swatches.map((hex) => (
+                        <span key={hex} className="flex-1" style={{ background: hex }} />
+                      ))}
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold text-fg">{opt.name}</span>
+                      {active ? <Icon name="check" className="h-3.5 w-3.5 text-accent" /> : null}
+                    </div>
+                    <p className="mt-1 text-[10.5px] leading-snug text-muted">{opt.subtitle}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Navigation layout switcher */}
+          <section className="space-y-2.5">
+            <Eyebrow>Navigation Layout</Eyebrow>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {NAV_LAYOUT_OPTIONS.map((opt) => {
+                const active = state.navLayout === opt.id;
+                const icon =
+                  opt.id === "sidebar"
+                    ? "layoutSidebar"
+                    : opt.id === "topbar"
+                      ? "layoutTop"
+                      : "layoutRail";
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`navlayout-${opt.id}`}
+                    onClick={() => dispatch({ type: "setNavLayout", navLayout: opt.id })}
+                    className={cn(
+                      "rounded-xl border p-3 text-left transition-all",
+                      active
+                        ? "border-accent bg-ink-800 shadow-[0_0_0_1px_var(--fd-accent)]"
+                        : "border-line bg-ink-900 hover:bg-ink-800/70",
+                    )}
+                  >
+                    <div className="flex items-center justify-between">
+                      <Icon
+                        name={icon}
+                        className={cn("h-4 w-4", active ? "text-accent" : "text-muted")}
+                      />
+                      {active ? <Icon name="check" className="h-3.5 w-3.5 text-accent" /> : null}
+                    </div>
+                    <div className="mt-2 text-xs font-semibold text-fg">{opt.name}</div>
+                    <p className="mt-0.5 text-[10.5px] text-muted">{opt.subtitle}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Synced tools */}
+          <section className="space-y-2.5">
+            <Eyebrow>Synced Dev Tools</Eyebrow>
+            <div className="panel-inset divide-y divide-line-soft px-3 py-1">
+              {state.tools.map((tool) => (
+                <div key={tool.id} className="flex items-center gap-3 py-1">
+                  <div className="min-w-0 flex-1">
+                    <Toggle
+                      checked={tool.enabled}
+                      onChange={() => dispatch({ type: "toggleTool", toolId: tool.id })}
+                      label={tool.name}
+                      description={tool.configPath}
+                    />
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={!tool.appliedPackId}
+                    onClick={() => dispatch({ type: "resetTool", toolId: tool.id })}
+                  >
+                    Reset
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Daemon connection */}
+          <section className="space-y-2.5">
+            <Eyebrow>Local Daemon (`uiflowd`)</Eyebrow>
+            <div className="panel-inset flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Badge tone={state.daemon.connected ? "ok" : "neutral"} mono>
+                    {state.daemon.connected ? "connected" : "standalone"}
+                  </Badge>
+                  <span className="font-mono text-[11px] text-muted">{state.daemon.baseUrl}</span>
+                </div>
+                <p className="text-[11px] text-faint">
+                  {state.daemon.connected
+                    ? `Live bridge active · schema ${state.daemon.health?.schema_version ?? "1.0.0"}`
+                    : (state.daemon.error ?? "Run uiflowd to sync live agent events and config applies.")}
+                </p>
+              </div>
+              <Button size="xs" icon="refresh" onClick={() => void refreshDaemon()}>
+                Refresh
+              </Button>
+            </div>
+          </section>
+        </div>
+
+        <div className="flex justify-end border-t border-line px-5 py-3">
+          <Button
+            variant="primary"
+            onClick={() => dispatch({ type: "setSettingsOpen", open: false })}
+          >
+            Done
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

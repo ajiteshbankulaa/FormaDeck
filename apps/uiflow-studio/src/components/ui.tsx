@@ -181,7 +181,7 @@ export function Toggle({
       >
         <span
           className={cn(
-            "absolute top-0.5 h-3 w-3 rounded-full bg-ink-950 shadow transition-all",
+            "absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all",
             checked ? "left-4" : "left-0.5",
           )}
         />
@@ -234,12 +234,18 @@ export function Panel({
   children,
   className,
   as: Tag = "section",
+  ...rest
 }: {
   children: ReactNode;
   className?: string;
   as?: "section" | "div" | "aside" | "article";
+  "data-testid"?: string;
 }) {
-  return <Tag className={cn("panel", className)}>{children}</Tag>;
+  return (
+    <Tag className={cn("panel", className)} {...rest}>
+      {children}
+    </Tag>
+  );
 }
 
 export function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {

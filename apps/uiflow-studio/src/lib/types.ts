@@ -1,6 +1,28 @@
-/** Shared contracts for FormaDeck Studio. Shapes mirror schemas/*.v1.json. */
+export type ViewId = "marketplace" | "editor" | "companion";
 
-export type ViewId = "demo" | "avatars" | "workbench" | "mission" | "safety";
+export type AestheticId = "obsidian" | "paper" | "glass";
+
+export type NavLayout = "sidebar" | "topbar" | "rail";
+
+export type EditorMode = "code" | "visual";
+
+export type CodeFormat = "json" | "toml";
+
+export type PackCategory =
+  | "all"
+  | "featured"
+  | "dark"
+  | "light"
+  | "minimal"
+  | "cozy"
+  | "retro"
+  | "companion";
+
+export type Density = "compact" | "balanced" | "relaxed";
+
+export type CompanionCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+export type CompanionPreset = "character" | "drawer" | "both" | "off";
 
 export type AvatarState =
   | "idle"
@@ -12,402 +34,234 @@ export type AvatarState =
   | "waiting_approval"
   | "sleeping";
 
-export interface AvatarStateMeta {
-  id: AvatarState;
-  label: string;
-  tone: "neutral" | "accent" | "ok" | "warn" | "danger" | "info" | "muted";
-  signal: string;
-}
-
-export const AVATAR_STATES: AvatarStateMeta[] = [
-  { id: "idle", label: "Idle", tone: "neutral", signal: "petdex.idle" },
-  { id: "thinking", label: "Thinking", tone: "info", signal: "agent.prompt.thinking" },
-  { id: "working", label: "Working", tone: "accent", signal: "build.started" },
-  { id: "success", label: "Success", tone: "ok", signal: "build.passed" },
-  { id: "warning", label: "Warning", tone: "warn", signal: "agent.warning" },
-  { id: "error", label: "Error", tone: "danger", signal: "build.failed" },
-  { id: "waiting_approval", label: "Waiting Approval", tone: "warn", signal: "escalation.requested" },
-  { id: "sleeping", label: "Sleeping", tone: "muted", signal: "companion.suspended" },
+export const AVATAR_STATES: AvatarState[] = [
+  "idle",
+  "thinking",
+  "working",
+  "success",
+  "warning",
+  "error",
+  "waiting_approval",
+  "sleeping",
 ];
 
-export type CapabilityTier = "L1_THEME" | "L2_WORKFLOW" | "L3_SHIM";
-export type Severity = "debug" | "info" | "warn" | "error" | "critical";
-export type AuditDecision = "allow" | "deny" | "escalated" | "error";
-export type ActorKind = "user" | "agent" | "workflow" | "policy_engine" | "system";
+export type SourceKey =
+  | "terminals"
+  | "ides"
+  | "claude_code"
+  | "codex"
+  | "gemini"
+  | "opencode";
 
-/* ----------------------------- Layout ----------------------------- */
-
-export type DockSide = "left" | "right" | "hidden";
-export type PanelDock = "bottom" | "right" | "hidden";
-export type DockRegion = "activityBar" | "sidebar" | "panel";
-export type DockZone = "left" | "right" | "bottom";
-
-export interface LayoutConfig {
-  activityBar: DockSide;
-  sidebar: DockSide;
-  panel: PanelDock;
-}
-
-/* --------------------------- Ergonomics --------------------------- */
-
-export interface EditorErgonomics {
-  tabWidth: number;
-  cursorStyle: "line" | "block" | "underline";
-  minimap: boolean;
-  wrapLines: boolean;
-  paddingPx: number;
-}
-
-export interface TerminalErgonomics {
-  cursorBlink: boolean;
-  cursorStyle: "bar" | "block" | "underline";
-  opacity: number;
-  paddingXPx: number;
-  paddingYPx: number;
-  scrollbackLines: number;
-}
-
-export interface ChatErgonomics {
-  density: "compact" | "comfortable" | "spacious";
-  bubbleStyle: "flat" | "bordered" | "elevated";
-  showAvatars: boolean;
-  codeBlockTheme: string;
-}
-
-export interface Ergonomics {
-  editor: EditorErgonomics;
-  terminal: TerminalErgonomics;
-  chat: ChatErgonomics;
-}
-
-export type ShaderKind = "crt" | "bloom" | "scanlines" | "grain" | "blur" | "custom_glsl" | "custom_wgsl";
-
-export interface ShaderPass {
-  name: string;
-  kind: ShaderKind;
-  enabled: boolean;
-  entryPath: string;
-  uniforms: Record<string, number>;
-}
-
-/* --------------------------- Demo studio -------------------------- */
-
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant" | "system";
+export interface ThemeTokens {
+  bg: string;
+  surface: string;
+  accent: string;
+  secondary: string;
   text: string;
-  at: string;
+  muted: string;
 }
 
-export interface DemoState {
-  avatarState: AvatarState;
-  layout: LayoutConfig;
-  messages: ChatMessage[];
-  lastEvent: { kind: string; source: string; at: string };
-  messageCounter: number;
+export interface ThemeTypography {
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
 }
 
-/* --------------------------- Avatar hub --------------------------- */
+export interface ThemeErgonomics {
+  density: Density;
+  tabWidth: number;
+  terminalPadding: number;
+}
 
-export type AvatarFormatKey =
-  | "sprite_8x9"
-  | "clawd"
-  | "webp"
-  | "apng"
-  | "lottie"
-  | "vrm_3d"
-  | "live2d";
+export interface ThemeEffects {
+  scanlines: boolean;
+  glow: boolean;
+  wallpaperTint: boolean;
+  blur: boolean;
+  intensity: number;
+}
 
-export type AvatarFormatFilter = "all" | AvatarFormatKey;
-
-export interface AvatarModel {
+export interface ThemePack {
   id: string;
   name: string;
   author: string;
-  version: string;
-  license: string;
-  format: AvatarFormatKey;
-  source: "local" | "registry";
-  registry?: string;
-  verified: boolean;
-  description: string;
-  tags: string[];
-  states: AvatarState[];
-  sha256: string;
-  sizeBytes: number;
-  hitBox: { width: number; height: number; anchorX: number; anchorY: number };
-  formatDetail: string;
-  spec: Record<string, string | number | boolean>;
-  imported?: boolean;
+  tagline: string;
+  categories: Exclude<PackCategory, "all">[];
+  tokens: ThemeTokens;
+  typography: ThemeTypography;
+  ergonomics: ThemeErgonomics;
+  effects: ThemeEffects;
+  avatarId?: string;
+  wallpaperName?: string;
+  shaderName?: string;
 }
 
-export interface ImportedTheme {
+export interface SyncedTool {
   id: string;
   name: string;
-  variant: string;
-  swatches: string[];
+  kind: "terminal" | "editor" | "agent";
+  configPath: string;
+  enabled: boolean;
+  appliedPackId: string | null;
 }
 
-export interface ImportLogEntry {
-  id: string;
-  file: string;
-  kind: "petdex" | "clawd" | "base16" | "error";
-  ok: boolean;
-  message: string;
-}
-
-export interface DroppedFile {
-  name: string;
-  text?: string;
-  size?: number;
-}
-
-export interface AvatarHubState {
-  models: AvatarModel[];
-  selectedId: string;
-  formatFilter: AvatarFormatFilter;
-  sourceFilter: "all" | "local" | "registry";
-  query: string;
-  importedThemes: ImportedTheme[];
-  importLog: ImportLogEntry[];
-  importSeq: number;
-  companionId: string | null;
-}
-
-/* ------------------------- Skills & shims ------------------------- */
-
-export type TargetAgent = "claude" | "opencode" | "codex" | "gemini" | "freebuff" | "cursor";
-
-export interface SkillSource {
-  kind: "skill" | "command";
-  slug: string;
-  description: string;
-  body: string;
-  targets: TargetAgent[];
-}
-
-export type ShimStatus = "approved" | "not_approved" | "revoked" | "auto_revoked";
-export type RiskLevel = "low" | "medium" | "high" | "critical";
-
-export interface ShimApproval {
-  id: string;
-  command: string;
-  args: string[];
-  workingDir: string | null;
-  envAllowlist: string[];
-  timeoutMs: number;
-  optInRequired: boolean;
-  risk: RiskLevel;
-  sandboxProfile: string;
-  status: ShimStatus;
-  digest: string;
-  note?: string;
-}
-
-/* ------------------------- Mission control ------------------------ */
-
-export interface SwarmAgent {
-  id: string;
-  role: string;
-  parentId: string | null;
-  capabilities: string[];
-  pid: number;
-  sessionId: string;
-  alive: boolean;
-  paused: boolean;
-  killed: boolean;
-  heartbeatAgeSec: number;
-  visualState: AvatarState;
-  accent: string;
-}
-
-export interface PathLease {
-  id: string;
-  agentId: string;
-  paths: string[];
-  reason: string;
-  ttlSecs: number;
-  initialTtlSecs: number;
-}
-
-export interface EscalationDiff {
+export interface ToolDiff {
+  toolId: string;
+  toolName: string;
   path: string;
   before: string[];
   after: string[];
+}
+
+export interface AvatarOption {
+  id: string;
+  name: string;
+  kind: string;
+  accent: string;
+  secondary: string;
+  style: "bot" | "orb" | "fox" | "crystal" | "custom";
+  imported?: boolean;
+  previewDataUrl?: string;
+}
+
+export interface CompanionBehavior {
+  id: string;
+  enabled: boolean;
+  source: SourceKey;
+  trigger: string;
+  targetState: AvatarState;
+  bubbleText: string;
+  chime: boolean;
+  notifyDrawer: boolean;
+}
+
+export interface CompanionNotification {
+  id: string;
+  source: string;
+  message: string;
+  tone: "ok" | "info" | "warn" | "danger";
+  time: string;
 }
 
 export interface Escalation {
   id: string;
-  agentId: string;
-  action: string;
-  target: string;
-  tier: CapabilityTier;
-  severity: Severity;
-  reason: string;
-  timeoutSecs: number;
+  agent: string;
+  question: string;
+  detail: string;
   createdAt: string;
-  diff: EscalationDiff;
-  source: "demo" | "daemon";
-  metadata?: Record<string, unknown>;
+  source: "local" | "daemon";
 }
 
-export interface ResolvedEscalation {
+export interface CompanionConfig {
+  characterEnabled: boolean;
+  edgeDrawerEnabled: boolean;
+  avatarId: string;
+  state: AvatarState;
+  statusText: string;
+  corner: CompanionCorner;
+  size: number;
+  opacity: number;
+  clickThrough: boolean;
+  sources: Record<SourceKey, boolean>;
+  behaviors: CompanionBehavior[];
+}
+
+export interface ToastMessage {
   id: string;
-  approved: boolean;
-  note?: string;
-  at: string;
-  timeout?: boolean;
+  tone: "ok" | "warn" | "danger" | "info";
+  text: string;
 }
 
-export interface SwarmState {
-  agents: SwarmAgent[];
-  leases: PathLease[];
-  selectedAgentId: string;
+export interface DaemonHealth {
+  status?: string;
+  schema_version?: string;
+  version?: string;
 }
-
-/* -------------------------- Safety & audit ------------------------ */
-
-export interface PatchTarget {
-  id: string;
-  adapter: string;
-  path: string;
-  tier: CapabilityTier;
-  action: string;
-  summary: string;
-  before: string[];
-  after: string[];
-  included: boolean;
-  reviewed: boolean;
-  status: "pending" | "applied" | "undone";
-  txId?: string;
-}
-
-export interface UndoTransaction {
-  id: string;
-  createdAt: string;
-  targetIds: string[];
-  status: "applied" | "undone";
-  undoneAt?: string;
-}
-
-export interface PatchState {
-  targets: PatchTarget[];
-  selectedTargetId: string;
-  transactions: UndoTransaction[];
-  nextTx: number;
-}
-
-export interface AuditEntry {
-  schema_version: "1.0.0";
-  seq: number;
-  timestamp_rfc3339: string;
-  actor: { kind: ActorKind; id: string; session_id: string | null };
-  action: string;
-  target: string;
-  capability_tier: CapabilityTier;
-  decision: AuditDecision;
-  policy_id: string | null;
-  reason: string;
-  metadata: Record<string, unknown>;
-  prev_hash: string;
-  entry_hash: string;
-  signature_ed25519: string | null;
-}
-
-export interface AuditDraft {
-  timestamp_rfc3339: string;
-  actor: AuditEntry["actor"];
-  action: string;
-  target: string;
-  capability_tier: CapabilityTier;
-  decision: AuditDecision;
-  policy_id: string | null;
-  reason: string;
-  metadata?: Record<string, unknown>;
-}
-
-/* ----------------------------- Daemon ----------------------------- */
 
 export interface DaemonSnapshot {
   connected: boolean;
   baseUrl: string;
   checkedAt: string;
   error?: string;
-  health?: { service: string; status: string; schema_version: string };
+  health?: DaemonHealth;
   pending?: unknown[];
   policy?: unknown;
-  audit?: { latest_hash: string | null; verified: boolean };
+  audit?: Record<string, unknown>;
   visualSignal?: unknown;
 }
 
-export interface Toast {
-  id: number;
-  tone: "ok" | "warn" | "danger" | "info";
-  text: string;
+export interface AppliedHistoryEntry {
+  packId: string;
+  packName: string;
+  previousPackId: string | null;
+  appliedAt: string;
+  toolIds: string[];
 }
-
-/* ----------------------------- State ------------------------------ */
 
 export interface StudioState {
   view: ViewId;
-  demo: DemoState;
-  config: {
-    ergonomics: Ergonomics;
-    shaders: ShaderPass[];
-    activeShader: string;
-  };
-  hub: AvatarHubState;
-  skill: SkillSource;
-  shims: ShimApproval[];
-  swarm: SwarmState;
+  aesthetic: AestheticId;
+  navLayout: NavLayout;
+  settingsOpen: boolean;
+  diffOpen: boolean;
+  diffPackId: string | null;
+  packs: ThemePack[];
+  selectedPackId: string;
+  activePackId: string;
+  draftPack: ThemePack;
+  editorMode: EditorMode;
+  codeFormat: CodeFormat;
+  tools: SyncedTool[];
+  history: AppliedHistoryEntry[];
+  avatars: AvatarOption[];
+  companion: CompanionConfig;
+  notifications: CompanionNotification[];
   escalations: Escalation[];
-  resolvedEscalations: ResolvedEscalation[];
-  patches: PatchState;
-  ledger: {
-    entries: AuditEntry[];
-    lastVerifiedAt: string | null;
-  };
+  drawerPinned: boolean;
+  search: string;
+  category: PackCategory;
   daemon: DaemonSnapshot;
-  toasts: Toast[];
-  toastCounter: number;
+  toasts: ToastMessage[];
 }
 
 export type StudioAction =
   | { type: "setView"; view: ViewId }
-  | { type: "setAvatarState"; state: AvatarState; at?: string }
-  | { type: "dockRegion"; region: DockRegion; zone: DockZone }
-  | { type: "hideRegion"; region: DockRegion }
-  | { type: "resetLayout" }
-  | { type: "addChat"; text: string; at?: string }
-  | { type: "updateEditorErgonomics"; patch: Partial<EditorErgonomics> }
-  | { type: "updateTerminalErgonomics"; patch: Partial<TerminalErgonomics> }
-  | { type: "updateChatErgonomics"; patch: Partial<ChatErgonomics> }
-  | { type: "toggleShader"; name: string }
-  | { type: "setActiveShader"; name: string }
-  | { type: "setShaderUniform"; name: string; uniform: string; value: number }
-  | { type: "setAvatarFormatFilter"; format: AvatarFormatFilter }
-  | { type: "setAvatarSourceFilter"; source: "all" | "local" | "registry" }
-  | { type: "setAvatarQuery"; query: string }
-  | { type: "selectAvatarModel"; id: string }
-  | { type: "setCompanion"; id: string }
-  | { type: "importDroppedFiles"; files: DroppedFile[]; at?: string }
-  | { type: "updateSkill"; patch: Partial<Pick<SkillSource, "kind" | "slug" | "description" | "body">> }
-  | { type: "toggleSkillTarget"; target: TargetAgent }
-  | { type: "approveShim"; id: string; at?: string }
-  | { type: "revokeShim"; id: string; at?: string; reason?: string }
-  | { type: "editShim"; id: string; command: string; args: string[]; at?: string }
-  | { type: "selectAgent"; id: string }
-  | { type: "togglePauseAgent"; id: string; at?: string }
-  | { type: "killAgent"; id: string; at?: string }
-  | { type: "releaseLease"; id: string; at?: string }
-  | { type: "tick"; at?: string }
-  | { type: "resolveEscalation"; id: string; approved: boolean; note?: string; at?: string }
-  | { type: "selectPatchTarget"; id: string }
-  | { type: "togglePatchIncluded"; id: string }
-  | { type: "previewAllIncluded" }
-  | { type: "applyPatches"; at?: string }
-  | { type: "undoTransaction"; txId: string; at?: string }
-  | { type: "verifyLedger"; at?: string }
+  | { type: "setAesthetic"; aesthetic: AestheticId }
+  | { type: "setNavLayout"; navLayout: NavLayout }
+  | { type: "setSettingsOpen"; open: boolean }
+  | { type: "setDiffOpen"; open: boolean; packId?: string | null }
+  | { type: "setSearch"; search: string }
+  | { type: "setCategory"; category: PackCategory }
+  | { type: "selectPack"; packId: string }
+  | { type: "openInEditor"; packId: string }
+  | { type: "setEditorMode"; mode: EditorMode }
+  | { type: "setCodeFormat"; format: CodeFormat }
+  | { type: "updateDraft"; draft: ThemePack }
+  | { type: "updateDraftToken"; key: keyof ThemeTokens; value: string }
+  | { type: "updateDraftTypography"; patch: Partial<ThemeTypography> }
+  | { type: "updateDraftErgonomics"; patch: Partial<ThemeErgonomics> }
+  | { type: "updateDraftEffects"; patch: Partial<ThemeEffects> }
+  | { type: "attachDraftAsset"; kind: "wallpaper" | "shader" | "avatar"; name: string }
+  | { type: "resetDraft" }
+  | { type: "saveDraftAsPack"; name: string }
+  | { type: "toggleTool"; toolId: string }
+  | { type: "resetTool"; toolId: string }
+  | { type: "applyPack"; packId?: string; useDraft?: boolean }
+  | { type: "undoApply" }
+  | { type: "setCompanionPreset"; preset: CompanionPreset }
+  | { type: "patchCompanion"; patch: Partial<CompanionConfig> }
+  | { type: "toggleCompanionSource"; source: SourceKey }
+  | { type: "selectAvatar"; avatarId: string }
+  | { type: "importAvatar"; avatar: AvatarOption }
+  | { type: "addBehavior"; behavior: CompanionBehavior }
+  | { type: "updateBehavior"; id: string; patch: Partial<CompanionBehavior> }
+  | { type: "deleteBehavior"; id: string }
+  | { type: "testBehavior"; id: string }
+  | { type: "setDrawerPinned"; pinned: boolean }
+  | { type: "resolveEscalation"; id: string; approved: boolean; note?: string }
+  | { type: "dismissNotification"; id: string }
+  | { type: "clearNotifications" }
   | { type: "setDaemonSnapshot"; snapshot: DaemonSnapshot }
-  | { type: "pushToast"; tone: Toast["tone"]; text: string }
-  | { type: "dismissToast"; id: number };
+  | { type: "pushToast"; tone: ToastMessage["tone"]; text: string }
+  | { type: "dismissToast"; id: string };

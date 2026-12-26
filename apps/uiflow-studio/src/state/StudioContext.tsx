@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { fetchDaemonSnapshot, isTauriRuntime, resolveEscalationViaDaemon } from "../lib/daemon";
-import { createInitialState } from "../lib/seed";
+import { createInitialState } from "../lib/packs";
 import type { StudioAction, StudioState } from "../lib/types";
 import { studioReducer } from "./reducer";
 
@@ -25,12 +25,29 @@ const StudioContext = createContext<StudioContextValue | null>(null);
 export function StudioProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(studioReducer, undefined, createInitialState);
 
+  useEffect(() => {
+    document.documentElement.dataset.aesthetic = state.aesthetic;
+    try {
+      window.localStorage.setItem("formadeck.aesthetic", state.aesthetic);
+    } catch {
+      // ignore storage errors
+    }
+  }, [state.aesthetic]);
+
+  useEffect(() => {
+    document.documentElement.dataset.nav = state.navLayout;
+    try {
+      window.localStorage.setItem("formadeck.navLayout", state.navLayout);
+    } catch {
+      // ignore storage errors
+    }
+  }, [state.navLayout]);
+
   const refreshDaemon = useCallback(async () => {
     const snapshot = await fetchDaemonSnapshot();
     dispatch({ type: "setDaemonSnapshot", snapshot });
   }, []);
 
-  // The desktop bridge is only polled inside Tauri; browser preview stays in demo mode.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
@@ -41,19 +58,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     void poll();
     const interval = window.setInterval(() => {
       void poll();
-    }, 4000);
+    }, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, []);
-
-  // One-second simulation clock: lease TTLs, heartbeats, and HOOTL timeouts.
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      dispatch({ type: "tick" });
-    }, 1000);
-    return () => window.clearInterval(interval);
   }, []);
 
   const resolveEscalation = useCallback(
@@ -63,7 +72,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if (escalation.source === "daemon" && isTauriRuntime()) {
         const result = await resolveEscalationViaDaemon(id, approved, note);
         if (!result.ok) {
-          dispatch({ type: "pushToast", tone: "danger", text: result.error ?? "uiflowd rejected the resolution." });
+          dispatch({
+            type: "pushToast",
+            tone: "danger",
+            text: result.error ?? "uiflowd rejected the resolution.",
+          });
           return;
         }
         dispatch({ type: "resolveEscalation", id, approved, note });
