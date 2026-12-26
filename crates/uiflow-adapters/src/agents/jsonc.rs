@@ -131,11 +131,23 @@ impl JsoncDocument {
                     }
                 }
             } else {
-                let merged_value = Value::Array(merged);
-                match hooks.get(event) {
-                    Some(prop) => prop.set_value(value_to_input(&merged_value)),
-                    None => {
-                        hooks.append(event, value_to_input(&merged_value));
+                let cst_updated = match find_first_managed(&existing, spec.source, event) {
+                    Some(first_managed) => update_managed_in_place(
+                        &hooks,
+                        event,
+                        &existing,
+                        spec,
+                        first_managed,
+                    ),
+                    None => false,
+                };
+                if !cst_updated {
+                    let merged_value = Value::Array(merged);
+                    match hooks.get(event) {
+                        Some(prop) => prop.set_value(value_to_input(&merged_value)),
+                        None => {
+                            hooks.append(event, value_to_input(&merged_value));
+                        }
                     }
                 }
             }
@@ -158,24 +170,24 @@ impl JsoncDocument {
             return Ok(false);
         };
 
-        let mut updates: Vec<(&str, Vec<Value>)> = Vec::new();
+        let mut updates: Vec<(&str, bool)> = Vec::new();
         for (event, groups_value) in hooks_map {
             let Some(groups) = groups_value.as_array() else {
                 continue;
             };
-            let mut kept_groups = Vec::new();
             let mut event_changed = false;
+            let mut kept_group_count = 0usize;
             for group in groups {
                 let Some(group_obj) = group.as_object() else {
-                    kept_groups.push(group.clone());
+                    kept_group_count += 1;
                     continue;
                 };
                 let Some(handlers) = group_obj.get("hooks").and_then(Value::as_array) else {
-                    kept_groups.push(group.clone());
+                    kept_group_count += 1;
                     continue;
                 };
                 let original_len = handlers.len();
-                let kept_handlers: Vec<Value> = handlers
+                let kept_count = handlers
                     .iter()
                     .filter(|handler| {
                         !handler
@@ -183,20 +195,17 @@ impl JsoncDocument {
                             .and_then(Value::as_str)
                             .is_some_and(|command| is_managed_command(command, source))
                     })
-                    .cloned()
-                    .collect();
-                if kept_handlers.len() != original_len {
+                    .count();
+                if kept_count != original_len {
                     event_changed = true;
                 }
-                if kept_handlers.is_empty() && original_len > 0 {
+                if kept_count == 0 && original_len > 0 {
                     continue;
                 }
-                let mut new_group = group_obj.clone();
-                new_group.insert("hooks".into(), Value::Array(kept_handlers));
-                kept_groups.push(Value::Object(new_group));
+                kept_group_count += 1;
             }
             if event_changed {
-                updates.push((event.as_str(), kept_groups));
+                updates.push((event.as_str(), kept_group_count == 0));
             }
         }
         if updates.is_empty() {
@@ -205,11 +214,57 @@ impl JsoncDocument {
 
         let root = self.root_object(adapter)?;
         let hooks = ensure_object_property(&root, "hooks");
-        for (event, groups) in &updates {
-            if groups.is_empty() {
+        for (event, becomes_empty) in &updates {
+            let groups = hooks_map.get(*event).and_then(Value::as_array);
+            if let (Some(array), Some(groups)) =
+                (hooks.get(event).and_then(|prop| prop.array_value()), groups)
+            {
+                for (gi, group) in groups.iter().enumerate().rev() {
+                    let Some(group_value) = group.as_object() else {
+                        continue;
+                    };
+                    let Some(handlers) = group_value.get("hooks").and_then(Value::as_array)
+                    else {
+                        continue;
+                    };
+                    let managed: Vec<usize> = handlers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, handler)| {
+                            handler
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .is_some_and(|command| is_managed_command(command, source))
+                        })
+                        .map(|(hi, _)| hi)
+                        .collect();
+                    if managed.is_empty() {
+                        continue;
+                    }
+                    let Some(group_node) = array.elements().get(gi).cloned() else {
+                        continue;
+                    };
+                    let Some(group_obj) = group_node.as_object() else {
+                        continue;
+                    };
+                    let Some(handlers_array) = group_obj
+                        .get("hooks")
+                        .and_then(|prop| prop.array_value())
+                    else {
+                        continue;
+                    };
+                    for &hi in managed.iter().rev() {
+                        if let Some(handler_node) = handlers_array.elements().get(hi).cloned() {
+                            handler_node.remove();
+                        }
+                    }
+                    if managed.len() == handlers.len() && !handlers.is_empty() {
+                        group_node.remove();
+                    }
+                }
+            }
+            if *becomes_empty {
                 remove_object_property(&hooks, event);
-            } else {
-                set_object_property(&hooks, event, &Value::Array(groups.clone()));
             }
         }
         let remaining = hooks_map
@@ -217,7 +272,7 @@ impl JsoncDocument {
             .filter(|event| {
                 !updates
                     .iter()
-                    .any(|(updated, groups)| updated == event && groups.is_empty())
+                    .any(|(updated, becomes_empty)| updated == event && *becomes_empty)
             })
             .count();
         if remaining == 0 && hooks_map.len() == updates.len() {
@@ -225,6 +280,112 @@ impl JsoncDocument {
         }
         Ok(true)
     }
+}
+
+fn find_first_managed(existing: &[Value], source: &str, event: &str) -> Option<(usize, usize)> {
+    for (gi, group) in existing.iter().enumerate() {
+        let Some(handlers) = group.get("hooks").and_then(Value::as_array) else {
+            continue;
+        };
+        for (hi, handler) in handlers.iter().enumerate() {
+            if handler
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| is_managed_hook_command(command, source, event))
+            {
+                return Some((gi, hi));
+            }
+        }
+    }
+    None
+}
+
+/// Update the first managed hook handler in place and drop duplicate managed
+/// handlers without rewriting the surrounding event array. Unrelated groups,
+/// comments, and whitespace stay untouched.
+fn update_managed_in_place(
+    hooks: &CstObject,
+    event: &str,
+    existing: &[Value],
+    spec: &JsoncHookSpec,
+    first_managed: (usize, usize),
+) -> bool {
+    let Some(array) = hooks.get(event).and_then(|prop| prop.array_value()) else {
+        return false;
+    };
+    let mut any = false;
+    for (gi, group) in existing.iter().enumerate().rev() {
+        let Some(group_handlers) = group.get("hooks").and_then(Value::as_array) else {
+            continue;
+        };
+        let managed: Vec<usize> = group_handlers
+            .iter()
+            .enumerate()
+            .filter(|(_, handler)| {
+                handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|command| is_managed_hook_command(command, spec.source, event))
+            })
+            .map(|(hi, _)| hi)
+            .collect();
+        if managed.is_empty() {
+            continue;
+        }
+        let Some(group_node) = array.elements().get(gi).cloned() else {
+            continue;
+        };
+        let Some(group_obj) = group_node.as_object() else {
+            continue;
+        };
+        let Some(handlers_array) = group_obj
+            .get("hooks")
+            .and_then(|prop| prop.array_value())
+        else {
+            continue;
+        };
+        let mut updated_first = false;
+        for &hi in managed.iter().rev() {
+            let Some(handler_node) = handlers_array.elements().get(hi).cloned() else {
+                continue;
+            };
+            if (gi, hi) == first_managed {
+                if let Some(handler_obj) = handler_node.as_object() {
+                    let desired = hook_handler(
+                        spec.source,
+                        event,
+                        spec.handler_name,
+                        spec.timeout_secs,
+                    );
+                    if let Some(map) = desired.as_object() {
+                        let existing_keys: Vec<String> = handler_obj
+                            .properties()
+                            .iter()
+                            .filter_map(|prop| {
+                                prop.name().and_then(|name| name.decoded_value().ok())
+                            })
+                            .collect();
+                        for key in existing_keys {
+                            if !map.contains_key(&key) {
+                                remove_object_property(&handler_obj, &key);
+                            }
+                        }
+                        for (key, value) in map {
+                            set_object_property(&handler_obj, key, value);
+                        }
+                        updated_first = true;
+                    }
+                }
+            } else {
+                handler_node.remove();
+            }
+        }
+        any = true;
+        if managed.len() == group_handlers.len() && !group_handlers.is_empty() && !updated_first {
+            group_node.remove();
+        }
+    }
+    any
 }
 
 fn merge_hook_groups(
@@ -340,5 +501,78 @@ pub(crate) fn validate_optional_object(
         None => Ok(()),
         Some(Value::Object(_)) => Ok(()),
         Some(_) => Err(adapter_err(adapter, format!("`{key}` must be an object"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::common::hook_command;
+    use serde_json::json;
+
+    fn parse_jsonc(text: &str) -> Value {
+        let value = jsonc_parser::parse_to_value(text, &ParseOptions::default())
+            .expect("valid jsonc")
+            .expect("root value");
+        json_value_to_serde(value)
+    }
+
+    fn claude_spec() -> JsoncHookSpec {
+        JsoncHookSpec {
+            source: "claude-code",
+            events: &[("Stop", None)],
+            handler_name: None,
+            timeout_secs: None,
+        }
+    }
+
+    #[test]
+    fn merge_updates_stale_managed_hook_without_dropping_array_comments() {
+        let stale = Value::String(format!(
+            "{} --stale",
+            hook_command("claude-code", "Stop")
+        ))
+        .to_string();
+        let original = format!(
+            "{{\n  \"hooks\": {{\n    \"Stop\": [\n      // user group comment\n      {{\n        \"hooks\": [\n          // user handler comment\n          {{ \"type\": \"command\", \"command\": \"echo user\" }},\n          {{ \"type\": \"command\", \"command\": {stale} }},\n          {{ \"type\": \"command\", \"command\": {stale} }}\n        ]\n      }},\n      // trailing array comment\n      {{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"echo other\" }}] }}\n    ]\n  }}\n}}\n"
+        );
+        let mut doc = JsoncDocument::parse(&original, "claude-code").expect("parse");
+        let changed = doc
+            .merge_managed_hooks("claude-code", &claude_spec())
+            .expect("merge");
+        assert_eq!(changed, vec!["Stop".to_string()]);
+        let out = doc.to_text();
+        assert!(out.contains("// user group comment"), "{out}");
+        assert!(out.contains("// user handler comment"), "{out}");
+        assert!(out.contains("// trailing array comment"), "{out}");
+        assert!(out.contains("echo user"), "{out}");
+        assert!(out.contains("echo other"), "{out}");
+        assert!(!out.contains("--stale"), "{out}");
+        let parsed = parse_jsonc(&out);
+        let groups = parsed["hooks"]["Stop"].as_array().expect("groups");
+        assert_eq!(groups.len(), 2);
+        let handlers = groups[0]["hooks"].as_array().expect("handlers");
+        assert_eq!(handlers.len(), 2);
+        assert_eq!(handlers[1]["command"], json!(hook_command("claude-code", "Stop")));
+    }
+
+    #[test]
+    fn remove_drops_only_managed_hooks_and_keeps_comments() {
+        let managed = Value::String(hook_command("claude-code", "Stop")).to_string();
+        let original = format!(
+            "{{\n  \"hooks\": {{\n    \"Stop\": [\n      // keep this group\n      {{\n        \"hooks\": [\n          {{ \"type\": \"command\", \"command\": \"echo user\" }},\n          // managed handler comment\n          {{ \"type\": \"command\", \"command\": {managed} }}\n        ]\n      }},\n      {{\n        \"hooks\": [{{ \"type\": \"command\", \"command\": {managed} }}]\n      }}\n    ]\n  }}\n}}\n"
+        );
+        let mut doc = JsoncDocument::parse(&original, "claude-code").expect("parse");
+        assert!(doc
+            .remove_managed_hooks("claude-code", "claude-code")
+            .expect("remove"));
+        let out = doc.to_text();
+        assert!(out.contains("// keep this group"), "{out}");
+        assert!(out.contains("echo user"), "{out}");
+        assert!(!out.contains("X-FormaDeck-Source"), "{out}");
+        let parsed = parse_jsonc(&out);
+        let groups = parsed["hooks"]["Stop"].as_array().expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["hooks"].as_array().expect("handlers").len(), 1);
     }
 }

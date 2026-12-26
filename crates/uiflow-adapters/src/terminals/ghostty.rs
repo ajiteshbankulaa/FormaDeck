@@ -118,7 +118,7 @@ impl GhosttyAdapter {
         if let Some(existing) = read_optional(&self.user_config_path)? {
             let stripped = strip_marker_block(&existing, "#");
             if stripped != existing {
-                std::fs::write(&self.user_config_path, stripped)?;
+                crate::terminals::patchkit::write_file_atomic(&self.user_config_path, stripped.as_bytes())?;
             }
         }
         Ok(())
