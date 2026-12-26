@@ -839,7 +839,13 @@ fn emit_queues_offline_when_no_daemon_and_validates_state() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrap_runs_command_and_propagates_exit_code() {
     let home = TestHome::new("wrap");
-    let ok_cmd: Vec<&str> = vec!["wrap", "--", "sh", "-c", "exit 0"];
+    let ok_cmd: Vec<&str> = vec![
+        "wrap",
+        "--",
+        "sh",
+        "-c",
+        "printf '\\033]133;C\\007\\033]133;D;0\\007'; exit 0",
+    ];
     let fail_cmd: Vec<&str> = vec!["wrap", "--", "sh", "-c", "exit 7"];
 
     let (code, ok) = home.run_json(&ok_cmd);

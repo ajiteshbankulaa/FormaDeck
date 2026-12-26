@@ -281,6 +281,7 @@ fn count_array(value: &Value, pointer: &str) -> usize {
 }
 
 async fn dispatch(cli: Cli) -> CoreResult<CommandOutput> {
+    let json_mode = cli.json;
     let home = cli.home.clone();
     let env = RuntimeEnv::discover(home.as_deref(), None, None)?;
     match cli.command {
@@ -651,7 +652,8 @@ async fn dispatch(cli: Cli) -> CoreResult<CommandOutput> {
                 ));
             }
             let program = parts.remove(0);
-            let options = WrapOptions::from_command_line(&program, &parts);
+            let options =
+                WrapOptions::from_command_line(&program, &parts).with_echo_stdout(!json_mode);
             let exit = tokio::task::spawn_blocking(move || uiflow_control::wrap(options))
                 .await
                 .map_err(|err| CoreError::Internal(format!("wrap task join error: {err}")))??;

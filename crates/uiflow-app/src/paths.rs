@@ -4,7 +4,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use uiflow_adapters::terminals::patchkit::{env_dirs_from_env, EnvDirs, Platform};
-use uiflow_core::{sha256_hex, CoreError, CoreResult};
+use uiflow_core::{CoreError, CoreResult};
 
 /// Unix domain socket file name inside `<uiflow_home>/state/`.
 pub const IPC_SOCKET_FILE: &str = "uiflowd.sock";
@@ -92,7 +92,7 @@ fn platform_default_endpoint(paths: &AppPaths) -> String {
 
 #[cfg(windows)]
 fn platform_default_endpoint(paths: &AppPaths) -> String {
-    let digest = sha256_hex(paths.uiflow_home().to_string_lossy().as_bytes());
+    let digest = uiflow_core::sha256_hex(paths.uiflow_home().to_string_lossy().as_bytes());
     format!("{PIPE_NAME_PREFIX}{}", &digest[..16])
 }
 
