@@ -26,6 +26,8 @@ struct ElectronAppSpec {
     id: &'static str,
     name: &'static str,
     port: u16,
+    cdp_supported: bool,
+    note: &'static str,
     windows_candidates: &'static [&'static str],
     macos_app: &'static str,
     linux_bins: &'static [&'static str],
@@ -36,6 +38,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.freebuff",
         name: "Freebuff Desktop",
         port: 19222,
+        cdp_supported: false,
+        note: "App blocks --remote-debugging-port via Electron fuses · syncs Light/Dark via Windows Appearance",
         windows_candidates: &[
             "%LOCALAPPDATA%/Programs/@codebufffreebuff-desktop/Freebuff.exe",
             "%LOCALAPPDATA%/Programs/Freebuff/Freebuff.exe",
@@ -47,6 +51,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.deepai",
         name: "DeepAI Code",
         port: 19223,
+        cdp_supported: false,
+        note: "App blocks --remote-debugging-port via Electron fuses · syncs Light/Dark via Windows Appearance",
         windows_candidates: &[
             "%LOCALAPPDATA%/Programs/deepai-code-desktop/DeepAI Code.exe",
             "%LOCALAPPDATA%/Programs/DeepAI Code/DeepAI Code.exe",
@@ -58,6 +64,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.opencode",
         name: "OpenCode Desktop",
         port: 19224,
+        cdp_supported: true,
+        note: "Also reads native ~/.config/opencode/opencode.json + themes/",
         windows_candidates: &[
             "%LOCALAPPDATA%/Programs/ai.opencode.desktop/opencode-desktop.exe",
             "%LOCALAPPDATA%/Programs/OpenCode/OpenCode.exe",
@@ -71,6 +79,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.claude",
         name: "Claude Desktop",
         port: 19225,
+        cdp_supported: true,
+        note: "Injects semantic CSS variables without modifying app binaries",
         windows_candidates: &[
             "%LOCALAPPDATA%/AnthropicClaude/claude.exe",
             "%LOCALAPPDATA%/Programs/Claude/Claude.exe",
@@ -82,6 +92,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.codex",
         name: "Codex Desktop",
         port: 19226,
+        cdp_supported: true,
+        note: "Injects semantic CSS variables · also syncs Windows Appearance & Codex CLI hooks",
         windows_candidates: &["%LOCALAPPDATA%/Programs/Codex/Codex.exe"],
         macos_app: "/Applications/Codex.app/Contents/MacOS/Codex",
         linux_bins: &["codex-desktop"],
@@ -90,6 +102,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.github-desktop",
         name: "GitHub Desktop",
         port: 19227,
+        cdp_supported: true,
+        note: "Injects semantic CSS variables without modifying app binaries",
         windows_candidates: &["%LOCALAPPDATA%/GitHubDesktop/GitHubDesktop.exe"],
         macos_app: "/Applications/GitHub Desktop.app/Contents/MacOS/GitHub Desktop",
         linux_bins: &["github-desktop"],
@@ -98,6 +112,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.postman",
         name: "Postman",
         port: 19228,
+        cdp_supported: true,
+        note: "Injects semantic CSS variables without modifying app binaries",
         windows_candidates: &["%LOCALAPPDATA%/Postman/Postman.exe"],
         macos_app: "/Applications/Postman.app/Contents/MacOS/Postman",
         linux_bins: &["postman"],
@@ -106,6 +122,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.obsidian",
         name: "Obsidian",
         port: 19229,
+        cdp_supported: true,
+        note: "Also exports native CSS theme snippet (~/.uiflow/generated/obsidian-formadeck.css)",
         windows_candidates: &[
             "%LOCALAPPDATA%/Obsidian/Obsidian.exe",
             "%LOCALAPPDATA%/Programs/obsidian/Obsidian.exe",
@@ -117,6 +135,8 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         id: "electron.docker",
         name: "Docker Desktop",
         port: 19230,
+        cdp_supported: true,
+        note: "Also syncs settings-store.json themeSource and BUILDKIT_COLORS",
         windows_candidates: &[
             "C:/Program Files/Docker/Docker/frontend/Docker Desktop.exe",
             "%LOCALAPPDATA%/Docker/Docker Desktop.exe",
@@ -135,6 +155,8 @@ pub struct ElectronAppInfo {
     pub installed: bool,
     pub exe_path: String,
     pub cdp_connected: bool,
+    pub cdp_supported: bool,
+    pub note: String,
 }
 
 fn expand_env_path(template: &str) -> PathBuf {
@@ -550,6 +572,8 @@ pub fn detect_electron_apps() -> Vec<ElectronAppInfo> {
                 installed: exe.is_some(),
                 exe_path: exe.map(|p| p.display().to_string()).unwrap_or_default(),
                 cdp_connected: connected,
+                cdp_supported: spec.cdp_supported,
+                note: spec.note.to_string(),
             }
         })
         .collect()
@@ -574,6 +598,10 @@ pub fn launch_electron_app_themed(app_id: &str, theme: &ThemeManifest) -> Result
         .iter()
         .find(|s| s.id == app_id)
         .ok_or_else(|| format!("Unknown Electron app '{app_id}'"))?;
+
+    if !spec.cdp_supported {
+        return Err(format!("{}: {}", spec.name, spec.note));
+    }
 
     // If already connected over CDP, just hot-inject immediately.
     if let Ok(n) = inject_cdp_port(spec.port, theme) {
@@ -766,5 +794,7 @@ mod tests {
             .iter()
             .any(|p| p.contains("ai.opencode.desktop/opencode-desktop.exe")));
         assert!(ELECTRON_APPS.iter().any(|s| s.id == "electron.docker"));
+        assert!(!ELECTRON_APPS.iter().find(|s| s.id == "electron.freebuff").unwrap().cdp_supported);
+        assert!(!ELECTRON_APPS.iter().find(|s| s.id == "electron.deepai").unwrap().cdp_supported);
     }
 }

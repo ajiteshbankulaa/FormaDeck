@@ -200,46 +200,56 @@ export function SettingsModal() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-medium text-fg">{app.name}</span>
-                          <Badge tone={app.cdpConnected ? "ok" : "neutral"} mono>
-                            {app.cdpConnected ? "live CDP" : `port ${app.port}`}
+                          <Badge tone={app.cdpConnected ? "ok" : app.cdpSupported === false ? "muted" : "neutral"} mono>
+                            {app.cdpConnected
+                              ? "live CDP"
+                              : app.cdpSupported === false
+                                ? "OS Light/Dark"
+                                : `port ${app.port}`}
                           </Badge>
                         </div>
                         <div className="truncate font-mono text-[9.5px] text-faint">
-                          Injects semantic CSS variables without modifying app binaries
+                          {app.note || "Injects semantic CSS variables without modifying app binaries"}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          variant={app.cdpConnected ? "secondary" : "primary"}
-                          onClick={() => {
-                            void (async () => {
-                              const res = await launchThemedApp(app.id);
-                              dispatch({
-                                type: "pushToast",
-                                tone: res.ok ? "ok" : "danger",
-                                text: res.ok ? res.message : res.error,
-                              });
-                              await refreshEnvironment();
-                            })();
-                          }}
-                        >
-                          {app.cdpConnected ? "Re-inject" : "Relaunch Themed"}
-                        </Button>
-                        {app.cdpConnected ? (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => {
-                              void (async () => {
-                                await resetElectronTheme(app.port);
-                                await refreshEnvironment();
-                              })();
-                            }}
-                          >
-                            Reset
-                          </Button>
-                        ) : null}
+                        {app.cdpSupported === false ? (
+                          <span className="text-[10px] text-faint">CDP locked</span>
+                        ) : (
+                          <>
+                            <Button
+                              size="xs"
+                              variant={app.cdpConnected ? "secondary" : "primary"}
+                              onClick={() => {
+                                void (async () => {
+                                  const res = await launchThemedApp(app.id);
+                                  dispatch({
+                                    type: "pushToast",
+                                    tone: res.ok ? "ok" : "danger",
+                                    text: res.ok ? res.message : res.error,
+                                  });
+                                  await refreshEnvironment();
+                                })();
+                              }}
+                            >
+                              {app.cdpConnected ? "Re-inject" : "Relaunch Themed"}
+                            </Button>
+                            {app.cdpConnected ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => {
+                                  void (async () => {
+                                    await resetElectronTheme(app.port);
+                                    await refreshEnvironment();
+                                  })();
+                                }}
+                              >
+                                Reset
+                              </Button>
+                            ) : null}
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}

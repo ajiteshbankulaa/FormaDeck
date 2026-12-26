@@ -163,6 +163,8 @@ export interface ElectronAppInfo {
   installed: boolean;
   exePath: string;
   cdpConnected: boolean;
+  cdpSupported?: boolean;
+  note?: string;
 }
 
 export interface ExtendedTool {

@@ -220,7 +220,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       });
       const written = res.report.files_written.length;
       const pendingElectron = state.electronApps
-        .filter((a) => a.installed && !a.cdpConnected)
+        .filter((a) => a.installed && a.cdpSupported !== false && !a.cdpConnected)
         .map((a) => a.name.replace(" Desktop", ""));
       const electronHint =
         pendingElectron.length > 0
