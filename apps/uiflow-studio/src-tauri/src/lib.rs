@@ -303,6 +303,7 @@ pub fn run() {
         .manage(skin_store)
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
+            window_skin::init_window_skin_window(app.handle());
             window_skin::spawn_window_skin_tracker(app.handle().clone(), setup_skin_store);
             Ok(())
         })

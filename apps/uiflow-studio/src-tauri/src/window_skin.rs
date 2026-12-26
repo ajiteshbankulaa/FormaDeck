@@ -24,6 +24,8 @@ fn default_target_apps() -> Vec<String> {
         "DeepAI Code".to_string(),
         "Docker Desktop".to_string(),
         "Codex".to_string(),
+        "Antigravity".to_string(),
+        "OpenCode".to_string(),
     ]
 }
 
@@ -47,7 +49,7 @@ impl Default for WindowSkinState {
         Self {
             enabled: true,
             border_enabled: true,
-            tint_opacity: 0.14,
+            tint_opacity: 0.16,
             scanlines: false,
             accent: "#7c8cff".to_string(),
             bg: "#0b0d11".to_string(),
@@ -112,12 +114,14 @@ impl WindowSkinStore {
     }
 }
 
-/// Pure process-name matcher (strips `.exe`, ignores FormaDeck itself).
-pub fn matches_target_app(process_name: &str, targets: &[String]) -> Option<String> {
-    let raw = process_name.trim();
+/// Pure process/path matcher (strips `.exe`, matches full path for MSIX apps
+/// like `OpenAI.Codex_*\app\ChatGPT.exe`, and ignores FormaDeck itself).
+pub fn matches_target_app(exe_path: &str, targets: &[String]) -> Option<String> {
+    let raw = exe_path.trim();
     if raw.is_empty() {
         return None;
     }
+    let full_lower = raw.to_lowercase().replace('/', "\\");
     let stem = raw
         .rsplit(['\\', '/'])
         .next()
@@ -125,8 +129,12 @@ pub fn matches_target_app(process_name: &str, targets: &[String]) -> Option<Stri
         .trim_end_matches(".exe")
         .trim_end_matches(".EXE")
         .trim();
-    let lower = stem.to_lowercase();
-    if lower.is_empty() || lower.contains("uiflow-studio") || lower == "formadeck" {
+    let stem_lower = stem.to_lowercase();
+    if stem_lower.is_empty()
+        || stem_lower.contains("uiflow-studio")
+        || stem_lower == "formadeck"
+        || full_lower.contains("uiflow-studio")
+    {
         return None;
     }
     for target in targets {
@@ -134,7 +142,17 @@ pub fn matches_target_app(process_name: &str, targets: &[String]) -> Option<Stri
         if t_clean.is_empty() {
             continue;
         }
-        if lower == t_clean || lower.contains(&t_clean) || t_clean.contains(&lower) {
+        if stem_lower == t_clean
+            || stem_lower.contains(&t_clean)
+            || t_clean.contains(&stem_lower)
+            || full_lower.contains(&t_clean)
+        {
+            return Some(target.clone());
+        }
+        if t_clean == "codex"
+            && (full_lower.contains("openai.codex")
+                || (stem_lower == "chatgpt" && full_lower.contains("codex")))
+        {
             return Some(target.clone());
         }
     }
@@ -247,11 +265,25 @@ fn ensure_skin_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     .shadow(false)
     .resizable(false)
     .focused(false)
+    .visible(false)
     .inner_size(640.0, 480.0)
     .build()
     .map_err(|err| format!("Failed creating window-skin overlay: {err}"))?;
     let _ = win.set_ignore_cursor_events(true);
     Ok(win)
+}
+
+/// Pre-create the hidden `window-skin` overlay on the main UI thread so
+/// Windows WebView2 initializes cleanly before any background tracker updates.
+pub fn init_window_skin_window(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let _ = ensure_skin_window(app);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
 }
 
 /// Start the lightweight foreground window tracker for Per-App Window Skin Overlays.
@@ -268,9 +300,12 @@ pub fn spawn_window_skin_tracker(app: AppHandle, store: WindowSkinStore) {
                 let snap = store.get();
                 if !snap.enabled || snap.target_apps.is_empty() {
                     if visible {
-                        if let Some(win) = app.get_webview_window(WINDOW_SKIN_LABEL) {
-                            let _ = win.hide();
-                        }
+                        let app_h = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Some(win) = app_h.get_webview_window(WINDOW_SKIN_LABEL) {
+                                let _ = win.hide();
+                            }
+                        });
                         visible = false;
                         last_hwnd = 0;
                     }
@@ -282,9 +317,12 @@ pub fn spawn_window_skin_tracker(app: AppHandle, store: WindowSkinStore) {
 
                 let Some((hwnd, exe_path, rect)) = win32::foreground_window_info() else {
                     if visible {
-                        if let Some(win) = app.get_webview_window(WINDOW_SKIN_LABEL) {
-                            let _ = win.hide();
-                        }
+                        let app_h = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Some(win) = app_h.get_webview_window(WINDOW_SKIN_LABEL) {
+                                let _ = win.hide();
+                            }
+                        });
                         visible = false;
                         last_hwnd = 0;
                     }
@@ -303,25 +341,35 @@ pub fn spawn_window_skin_tracker(app: AppHandle, store: WindowSkinStore) {
                 };
 
                 if let Some(app_label) = matched {
-                    if let Ok(win) = ensure_skin_window(&app) {
-                        let _ = win.set_ignore_cursor_events(true);
-                        if !visible || hwnd != last_hwnd || rect != last_rect {
-                            let _ = win.set_position(PhysicalPosition::new(rect.left, rect.top));
-                            let _ = win.set_size(PhysicalSize::new(w as u32, h as u32));
-                            let _ = win.show();
-                            last_hwnd = hwnd;
-                            last_rect = rect;
-                            visible = true;
-                        }
+                    if !visible || hwnd != last_hwnd || rect != last_rect {
+                        let app_h = app.clone();
+                        let left = rect.left;
+                        let top = rect.top;
+                        let width = w as u32;
+                        let height = h as u32;
+                        let _ = app.run_on_main_thread(move || {
+                            if let Ok(win) = ensure_skin_window(&app_h) {
+                                let _ = win.set_ignore_cursor_events(true);
+                                let _ = win.set_position(PhysicalPosition::new(left, top));
+                                let _ = win.set_size(PhysicalSize::new(width, height));
+                                let _ = win.show();
+                            }
+                        });
+                        last_hwnd = hwnd;
+                        last_rect = rect;
+                        visible = true;
                     }
                     if let Some(updated) = store.set_active_app(Some(app_label)) {
                         let _ = app.emit("formadeck:window-skin-state", &updated);
                     }
                 } else {
                     if visible {
-                        if let Some(win) = app.get_webview_window(WINDOW_SKIN_LABEL) {
-                            let _ = win.hide();
-                        }
+                        let app_h = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Some(win) = app_h.get_webview_window(WINDOW_SKIN_LABEL) {
+                                let _ = win.hide();
+                            }
+                        });
                         visible = false;
                         last_hwnd = 0;
                     }
@@ -372,6 +420,27 @@ mod tests {
                 &targets
             ),
             Some("Codex".to_string())
+        );
+        assert_eq!(
+            matches_target_app(
+                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1218.6710.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+                &targets
+            ),
+            Some("Codex".to_string())
+        );
+        assert_eq!(
+            matches_target_app(
+                r"C:\Users\ajite\AppData\Local\Programs\Antigravity\Antigravity.exe",
+                &targets
+            ),
+            Some("Antigravity".to_string())
+        );
+        assert_eq!(
+            matches_target_app(
+                r"C:\Users\ajite\AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe",
+                &targets
+            ),
+            Some("OpenCode".to_string())
         );
         // Never overlay FormaDeck itself or unrelated apps.
         assert_eq!(matches_target_app("uiflow-studio-tauri.exe", &targets), None);

@@ -4,13 +4,13 @@ import { getWindowSkinState, type WindowSkinState } from "../lib/daemon";
 const DEFAULT_SKIN: WindowSkinState = {
   enabled: true,
   borderEnabled: true,
-  tintOpacity: 0.14,
+  tintOpacity: 0.16,
   scanlines: false,
   accent: "#7c8cff",
   bg: "#0b0d11",
   surface: "#141824",
   packName: "Cyberdeck Kuro",
-  targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex"],
+  targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex", "Antigravity", "OpenCode"],
   activeApp: null,
 };
 
@@ -67,24 +67,24 @@ export function WindowSkinOverlayWindow() {
   }, []);
 
   const tintAlpha = Math.max(0, Math.min(0.35, skin.tintOpacity));
-  const bgWash = hexToRgba(skin.bg, tintAlpha);
-  const accentWash = hexToRgba(skin.accent, tintAlpha * 0.65);
+  const accentWash = hexToRgba(skin.accent, tintAlpha * 0.9);
+  const surfaceWash = hexToRgba(skin.surface, tintAlpha * 0.55);
 
   return (
     <div
       data-testid="window-skin-overlay"
       className="pointer-events-none fixed inset-0 select-none overflow-hidden rounded-[8px]"
       style={{
-        background: `linear-gradient(135deg, ${bgWash}, ${accentWash})`,
+        background: `linear-gradient(145deg, ${accentWash}, ${surfaceWash})`,
         boxShadow: skin.borderEnabled
-          ? `inset 0 0 0 2px ${hexToRgba(skin.accent, 0.82)}, inset 0 0 28px -8px ${hexToRgba(skin.accent, 0.45)}`
+          ? `inset 0 0 0 2.5px ${hexToRgba(skin.accent, 0.87)}, inset 0 0 36px -6px ${hexToRgba(skin.accent, 0.47)}`
           : undefined,
       }}
     >
-      {/* Top 2px hairline accent indicator */}
+      {/* Top 3px hairline accent bar */}
       {skin.borderEnabled ? (
         <div
-          className="absolute inset-x-0 top-0 h-[2px]"
+          className="absolute inset-x-0 top-0 h-[3px]"
           style={{
             background: `linear-gradient(90deg, transparent, ${skin.accent}, transparent)`,
           }}

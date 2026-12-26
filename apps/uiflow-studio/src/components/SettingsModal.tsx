@@ -18,13 +18,13 @@ export function SettingsModal() {
   const [skinCfg, setSkinCfg] = useState<WindowSkinState>({
     enabled: true,
     borderEnabled: true,
-    tintOpacity: 0.14,
+    tintOpacity: 0.16,
     scanlines: false,
     accent: "#7c8cff",
     bg: "#0b0d11",
     surface: "#141824",
     packName: "Cyberdeck Kuro",
-    targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex"],
+    targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex", "Antigravity", "OpenCode"],
     activeApp: null,
   });
 
@@ -37,7 +37,7 @@ export function SettingsModal() {
 
   if (!state.settingsOpen) return null;
 
-  const SKIN_APP_OPTIONS = ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex"];
+  const SKIN_APP_OPTIONS = ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex", "Antigravity", "OpenCode"];
 
   const patchSkin = (next: Partial<Pick<WindowSkinState, "enabled" | "borderEnabled" | "tintOpacity" | "targetApps">>) => {
     const merged = {
