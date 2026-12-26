@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { getWindowSkinState, type WindowSkinState } from "../lib/daemon";
 
 const DEFAULT_SKIN: WindowSkinState = {
-  enabled: true,
+  enabled: false,
   borderEnabled: true,
-  tintOpacity: 0.16,
+  tintOpacity: 0.0,
   scanlines: false,
   accent: "#7c8cff",
   bg: "#0b0d11",
@@ -75,16 +75,19 @@ export function WindowSkinOverlayWindow() {
       data-testid="window-skin-overlay"
       className="pointer-events-none fixed inset-0 select-none overflow-hidden rounded-[8px]"
       style={{
-        background: `linear-gradient(145deg, ${accentWash}, ${surfaceWash})`,
+        background:
+          tintAlpha > 0
+            ? `linear-gradient(145deg, ${accentWash}, ${surfaceWash})`
+            : undefined,
         boxShadow: skin.borderEnabled
-          ? `inset 0 0 0 2.5px ${hexToRgba(skin.accent, 0.87)}, inset 0 0 36px -6px ${hexToRgba(skin.accent, 0.47)}`
+          ? `inset 0 0 0 1.5px ${hexToRgba(skin.accent, 0.85)}`
           : undefined,
       }}
     >
-      {/* Top 3px hairline accent bar */}
+      {/* Top 2px hairline accent bar */}
       {skin.borderEnabled ? (
         <div
-          className="absolute inset-x-0 top-0 h-[3px]"
+          className="absolute inset-x-0 top-0 h-[2px]"
           style={{
             background: `linear-gradient(90deg, transparent, ${skin.accent}, transparent)`,
           }}

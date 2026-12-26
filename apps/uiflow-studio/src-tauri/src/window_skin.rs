@@ -47,9 +47,9 @@ pub struct WindowSkinState {
 impl Default for WindowSkinState {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             border_enabled: true,
-            tint_opacity: 0.16,
+            tint_opacity: 0.0,
             scanlines: false,
             accent: "#7c8cff".to_string(),
             bg: "#0b0d11".to_string(),

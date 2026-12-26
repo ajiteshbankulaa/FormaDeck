@@ -16,9 +16,9 @@ import { Badge, Button, Eyebrow, IconButton, Toggle } from "./ui";
 export function SettingsModal() {
   const { state, dispatch, refreshDaemon, refreshEnvironment, resetToolReal } = useStudio();
   const [skinCfg, setSkinCfg] = useState<WindowSkinState>({
-    enabled: true,
+    enabled: false,
     borderEnabled: true,
-    tintOpacity: 0.16,
+    tintOpacity: 0.0,
     scanlines: false,
     accent: "#7c8cff",
     bg: "#0b0d11",
@@ -337,12 +337,12 @@ export function SettingsModal() {
             </section>
           ) : null}
 
-          {/* Per-App Window Skin Overlay (upgrade-proof theming for locked Electron apps) */}
+          {/* Optional Window Border Overlay (off by default) */}
           <section className="space-y-2.5">
             <div className="space-y-0.5">
-              <Eyebrow>Per-App Window Skin Overlay</Eyebrow>
+              <Eyebrow>Optional Window Border Overlay (Off by default)</Eyebrow>
               <p className="text-[10.5px] text-faint">
-                Click-through themed border &amp; subtle color wash locked to focused apps — works on fuse-locked Electron apps and survives every update.
+                Click-through accent frame for apps without native theme files. Leave off if you only want true native theming.
               </p>
             </div>
             <div className="panel-inset space-y-3 px-3.5 py-3">
