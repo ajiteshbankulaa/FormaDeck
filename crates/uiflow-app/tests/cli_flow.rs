@@ -275,7 +275,7 @@ fn doctor_reports_contract_surfaces_without_writes() {
     let (code, value) = home.run_json(&["doctor"]);
     assert_eq!(code, 0, "doctor output: {value}");
     assert_eq!(value["ok"], true, "doctor output: {value}");
-    assert_eq!(value["adapters"]["total"], 16);
+    assert_eq!(value["adapters"]["total"], 17);
     assert!(value["adapters"]["detected"].as_u64().unwrap_or(0) >= 1);
     assert!(
         value["packs"].as_array().map(Vec::len).unwrap_or(0) >= 5,

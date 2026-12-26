@@ -1,0 +1,253 @@
+//! Native OS-level desktop overlay windows (`companion-pet` and `edge-drawer`).
+//!
+//! Both are separate frameless, transparent, always-on-top Tauri windows that
+//! stay on the user's desktop even when the main Studio window is minimized.
+
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+pub const PET_LABEL: &str = "companion-pet";
+pub const DRAWER_LABEL: &str = "edge-drawer";
+
+/// Managed state storing the latest overlay payload so newly mounted WebView2
+/// overlay windows hydrate immediately without missing an early broadcast event.
+#[derive(Default)]
+pub struct OverlayStateStore {
+    state: Mutex<Option<OverlaySyncPayload>>,
+}
+
+impl OverlayStateStore {
+    pub fn get(&self) -> Option<OverlaySyncPayload> {
+        self.state.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+const DRAWER_COLLAPSED_WIDTH: f64 = 38.0;
+const DRAWER_EXPANDED_WIDTH: f64 = 356.0;
+const DRAWER_HEIGHT: f64 = 520.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlaySyncPayload {
+    pub character_enabled: bool,
+    pub edge_drawer_enabled: bool,
+    pub avatar_id: String,
+    pub avatar_style: String,
+    pub avatar_accent: String,
+    pub avatar_secondary: String,
+    pub avatar_name: String,
+    pub avatar_preview_data_url: Option<String>,
+    pub state: String,
+    pub status_text: String,
+    pub corner: String,
+    pub size: f64,
+    pub opacity: f64,
+    pub click_through: bool,
+    pub aesthetic: String,
+}
+
+fn pet_window_size(avatar_size: f64) -> (f64, f64) {
+    let w = (avatar_size + 210.0).max(260.0);
+    let h = (avatar_size + 46.0).max(110.0);
+    (w, h)
+}
+
+fn corner_position(
+    app: &AppHandle,
+    corner: &str,
+    logical_w: f64,
+    logical_h: f64,
+) -> Option<PhysicalPosition<i32>> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let wa = monitor.work_area();
+    let win_w = (logical_w * scale).round() as i32;
+    let win_h = (logical_h * scale).round() as i32;
+    let pad = (18.0 * scale).round() as i32;
+
+    let x = if corner.ends_with("left") {
+        wa.position.x + pad
+    } else {
+        wa.position.x + wa.size.width as i32 - win_w - pad
+    };
+    let y = if corner.starts_with("top") {
+        wa.position.y + pad
+    } else {
+        wa.position.y + wa.size.height as i32 - win_h - pad
+    };
+    Some(PhysicalPosition::new(x, y))
+}
+
+fn edge_drawer_position(
+    app: &AppHandle,
+    logical_w: f64,
+    logical_h: f64,
+) -> Option<PhysicalPosition<i32>> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let wa = monitor.work_area();
+    let win_w = (logical_w * scale).round() as i32;
+    let win_h = (logical_h * scale).round() as i32;
+    let x = wa.position.x + wa.size.width as i32 - win_w;
+    let y = wa.position.y + (wa.size.height as i32 - win_h) / 2;
+    Some(PhysicalPosition::new(x, y))
+}
+
+fn ensure_pet_window(app: &AppHandle, payload: &OverlaySyncPayload) -> Result<WebviewWindow, String> {
+    let (w, h) = pet_window_size(payload.size);
+    if let Some(win) = app.get_webview_window(PET_LABEL) {
+        let _ = win.set_size(LogicalSize::new(w, h));
+        return Ok(win);
+    }
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        PET_LABEL,
+        WebviewUrl::App("index.html#overlay-pet".into()),
+    )
+    .title("FormaDeck Companion")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .inner_size(w, h);
+
+    if let Some(pos) = corner_position(app, &payload.corner, w, h) {
+        let scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor())
+            .unwrap_or(1.0);
+        builder = builder.position(pos.x as f64 / scale, pos.y as f64 / scale);
+    }
+    builder
+        .build()
+        .map_err(|err| format!("Failed creating companion overlay window: {err}"))
+}
+
+fn ensure_drawer_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window(DRAWER_LABEL) {
+        return Ok(win);
+    }
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        DRAWER_LABEL,
+        WebviewUrl::App("index.html#overlay-drawer".into()),
+    )
+    .title("FormaDeck Edge Drawer")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .inner_size(DRAWER_COLLAPSED_WIDTH, DRAWER_HEIGHT);
+
+    if let Some(pos) = edge_drawer_position(app, DRAWER_COLLAPSED_WIDTH, DRAWER_HEIGHT) {
+        let scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor())
+            .unwrap_or(1.0);
+        builder = builder.position(pos.x as f64 / scale, pos.y as f64 / scale);
+    }
+    builder
+        .build()
+        .map_err(|err| format!("Failed creating edge drawer window: {err}"))
+}
+
+/// Return the most recently synced overlay payload for newly mounted overlay windows.
+pub fn get_overlay_state(store: &OverlayStateStore) -> Option<OverlaySyncPayload> {
+    store.get()
+}
+
+/// Show, hide, position, and push live state to both native desktop overlay windows.
+pub fn sync_overlays(
+    app: &AppHandle,
+    store: &OverlayStateStore,
+    payload: OverlaySyncPayload,
+) -> Result<(), String> {
+    // Serialize window creation + state update so rapid toggles cannot race or
+    // leave duplicate/stale windows.
+    let mut guard = store
+        .state
+        .lock()
+        .map_err(|_| "Overlay state lock poisoned".to_string())?;
+    let prev_corner = guard.as_ref().map(|p| p.corner.clone());
+    *guard = Some(payload.clone());
+
+    if payload.character_enabled {
+        let already_existed = app.get_webview_window(PET_LABEL).is_some();
+        let win = ensure_pet_window(app, &payload)?;
+        let _ = win.set_ignore_cursor_events(payload.click_through);
+        // Only reposition an existing pet window when the user explicitly changes
+        // the corner setting — preserve wherever they dragged it on the desktop.
+        if already_existed && prev_corner.as_deref() != Some(payload.corner.as_str()) {
+            let (w, h) = pet_window_size(payload.size);
+            if let Some(pos) = corner_position(app, &payload.corner, w, h) {
+                let _ = win.set_position(pos);
+            }
+        }
+        let _ = win.show();
+    } else if let Some(win) = app.get_webview_window(PET_LABEL) {
+        let _ = win.hide();
+    }
+
+    if payload.edge_drawer_enabled {
+        let win = ensure_drawer_window(app)?;
+        let _ = win.show();
+    } else if let Some(win) = app.get_webview_window(DRAWER_LABEL) {
+        let _ = win.hide();
+    }
+
+    drop(guard);
+    let _ = app.emit("formadeck:overlay-state", &payload);
+    Ok(())
+}
+
+/// Expand or collapse the right-edge drawer while keeping its right edge flush to the screen.
+pub fn set_edge_drawer_expanded(app: &AppHandle, expanded: bool) -> Result<(), String> {
+    let Some(win) = app.get_webview_window(DRAWER_LABEL) else {
+        return Ok(());
+    };
+    let width = if expanded {
+        DRAWER_EXPANDED_WIDTH
+    } else {
+        DRAWER_COLLAPSED_WIDTH
+    };
+    win.set_size(LogicalSize::new(width, DRAWER_HEIGHT))
+        .map_err(|err| format!("Failed resizing edge drawer: {err}"))?;
+    if let Some(pos) = edge_drawer_position(app, width, DRAWER_HEIGHT) {
+        let _ = win.set_position(pos);
+    }
+    Ok(())
+}
+
+/// Update click-through state on the floating companion window.
+pub fn set_pet_click_through(app: &AppHandle, ignore: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(PET_LABEL) {
+        win.set_ignore_cursor_events(ignore)
+            .map_err(|err| format!("Failed updating click-through: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Bring the main FormaDeck Studio window back to the front.
+pub fn focus_studio_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}

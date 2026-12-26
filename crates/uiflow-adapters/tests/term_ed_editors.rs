@@ -94,9 +94,9 @@ fn env_windows() -> EnvDirs {
 }
 
 #[test]
-fn registers_five_editor_adapters_with_distinct_ids() {
+fn registers_editor_adapters_with_distinct_ids() {
     let adapters = uiflow_adapters::editors::register();
-    assert_eq!(adapters.len(), 5);
+    assert_eq!(adapters.len(), 6);
     let ids: Vec<&str> = adapters.iter().map(|adapter| adapter.id()).collect();
     assert_eq!(
         ids,
@@ -104,6 +104,7 @@ fn registers_five_editor_adapters_with_distinct_ids() {
             "editor.vscode",
             "editor.cursor",
             "editor.windsurf",
+            "editor.antigravity",
             "editor.zed",
             "editor.neovim",
         ]
@@ -124,6 +125,7 @@ fn vscode_family_paths_for_every_brand_and_platform() {
         (VSCodeBrand::VsCode, "Code", ".vscode"),
         (VSCodeBrand::Cursor, "Cursor", ".cursor"),
         (VSCodeBrand::Windsurf, "Windsurf", ".windsurf"),
+        (VSCodeBrand::Antigravity, "Antigravity", ".antigravity"),
     ] {
         assert_eq!(
             vscode_family::default_settings_path(brand, &linux),

@@ -5,11 +5,11 @@ import { App } from "./App";
 beforeEach(() => {
   window.localStorage.clear();
   document.documentElement.dataset.aesthetic = "obsidian";
-  document.documentElement.dataset.nav = "sidebar";
+  document.documentElement.dataset.nav = "rail";
 });
 
 describe("FormaDeck Desktop Shell", () => {
-  it("renders exactly 3 main pages in the default left sidebar", () => {
+  it("renders exactly 3 main pages in the default hybrid icon rail", () => {
     render(<App />);
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((t) => t.getAttribute("aria-label") || t.textContent)).toEqual([
@@ -17,7 +17,7 @@ describe("FormaDeck Desktop Shell", () => {
       "Editor",
       "Companion",
     ]);
-    expect(screen.getByText("Unified Workspace Packs")).toBeInTheDocument();
+    expect(screen.getAllByText("Curated Packs").length).toBeGreaterThanOrEqual(1);
   });
 
   it("switches aesthetics and navigation layouts via Settings", () => {
@@ -78,13 +78,16 @@ describe("Editor", () => {
 describe("Companion & Edge Drawer", () => {
   it("supports character, edge drawer, and both modes with live approve/deny", () => {
     render(<App />);
-    expect(screen.getByTestId("floating-companion")).toBeInTheDocument();
+    // In-window floating companion is intentionally omitted from the main Studio shell
+    // to prevent duplicate companions alongside the native OS #overlay-pet window.
+    expect(screen.queryByTestId("floating-companion")).not.toBeInTheDocument();
     expect(screen.queryByTestId("edge-drawer-overlay")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Companion" }));
     fireEvent.click(screen.getByRole("button", { name: "Both" }));
-    expect(screen.getByTestId("floating-companion")).toBeInTheDocument();
+    expect(screen.queryByTestId("floating-companion")).not.toBeInTheDocument();
     expect(screen.getByTestId("edge-drawer-overlay")).toBeInTheDocument();
+    expect(screen.getByTestId("avatar-card-kuro-bot")).toHaveAttribute("aria-pressed", "true");
 
     // Expand edge drawer and approve Codex question.
     fireEvent.click(screen.getByTestId("edge-drawer-handle"));

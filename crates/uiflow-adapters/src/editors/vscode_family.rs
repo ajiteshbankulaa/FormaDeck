@@ -13,8 +13,8 @@ use uiflow_core::{
 };
 
 use crate::terminals::patchkit::{
-    build_config_patch, build_replace_patch, composite_over, env_dirs_from_env, normalize_color,
-    remove_dir_if_exists, ConfigFormat, EnvDirs, FilePatchSet, Platform,
+    apply_ops, build_config_patch, build_replace_patch, composite_over, env_dirs_from_env,
+    normalize_color, remove_dir_if_exists, ConfigFormat, EnvDirs, FilePatchSet, Platform,
 };
 
 /// Extension version pinned so the generated folder name is stable across
@@ -29,6 +29,7 @@ pub enum VSCodeBrand {
     VsCode,
     Cursor,
     Windsurf,
+    Antigravity,
 }
 
 impl VSCodeBrand {
@@ -38,6 +39,7 @@ impl VSCodeBrand {
             Self::VsCode => "editor.vscode",
             Self::Cursor => "editor.cursor",
             Self::Windsurf => "editor.windsurf",
+            Self::Antigravity => "editor.antigravity",
         }
     }
 
@@ -47,15 +49,17 @@ impl VSCodeBrand {
             Self::VsCode => "Visual Studio Code",
             Self::Cursor => "Cursor",
             Self::Windsurf => "Windsurf",
+            Self::Antigravity => "Antigravity",
         }
     }
 
-    /// Per-user config directory name (`Code`, `Cursor`, `Windsurf`).
+    /// Per-user config directory name (`Code`, `Cursor`, `Windsurf`, `Antigravity`).
     pub fn user_dir_name(self) -> &'static str {
         match self {
             Self::VsCode => "Code",
             Self::Cursor => "Cursor",
             Self::Windsurf => "Windsurf",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -65,6 +69,7 @@ impl VSCodeBrand {
             Self::VsCode => ".vscode",
             Self::Cursor => ".cursor",
             Self::Windsurf => ".windsurf",
+            Self::Antigravity => ".antigravity",
         }
     }
 }
@@ -167,9 +172,29 @@ impl VSCodeFamilyAdapter {
         ))
     }
 
-    /// Remove the generated live theme extension directory only.
+    /// Remove the generated live theme extension directory and clear FormaDeck's
+    /// live `workbench.colorCustomizations` / theme selection from `settings.json`.
     pub fn reset_sync(&self) -> CoreResult<()> {
-        remove_dir_if_exists(&self.extension_dir())
+        remove_dir_if_exists(&self.extension_dir())?;
+        if self.settings_path.is_file() {
+            if let Ok(before) = std::fs::read_to_string(&self.settings_path) {
+                let mut ops = vec![PatchOp::RemoveKey {
+                    path: "[\"workbench.colorCustomizations\"]".to_string(),
+                }];
+                let is_formadeck_theme = before.contains("\"FormaDeck ");
+                if is_formadeck_theme {
+                    ops.push(PatchOp::RemoveKey {
+                        path: "[\"workbench.colorTheme\"]".to_string(),
+                    });
+                }
+                if let Ok(after) = apply_ops(ConfigFormat::Jsonc, &before, &ops) {
+                    if after != before {
+                        std::fs::write(&self.settings_path, after)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -494,6 +519,55 @@ fn css_font_family(family: &str) -> String {
     format!("\"{}\", monospace", family.replace('"', ""))
 }
 
+/// Build the focused `workbench.colorCustomizations` object written directly
+/// into `settings.json` so VS Code, Antigravity, Cursor, and Windsurf re-theme
+/// immediately without needing an extension reload or restart.
+pub fn build_live_color_customizations(theme: &ThemeManifest) -> CoreResult<JsonValue> {
+    let tokens = &theme.tokens;
+    let background = normalize_color(&tokens.background)?;
+    let surface = normalize_color(&tokens.surface)?;
+    let surface_elevated = normalize_color(&tokens.surface_elevated)?;
+    let foreground = normalize_color(&tokens.foreground)?;
+    let muted = normalize_color(&tokens.muted_foreground)?;
+    let border = normalize_color(&tokens.border)?;
+    let accent = normalize_color(&tokens.accent)?;
+    let accent_foreground = normalize_color(&tokens.accent_foreground)?;
+    let selection = normalize_color(&tokens.selection)?;
+    let cursor = normalize_color(&tokens.cursor)?;
+
+    Ok(json!({
+        "editor.background": background,
+        "editor.foreground": foreground,
+        "editorCursor.foreground": cursor,
+        "editor.selectionBackground": selection,
+        "editor.lineHighlightBackground": surface,
+        "editorGutter.background": background,
+        "sideBar.background": surface,
+        "sideBar.foreground": foreground,
+        "sideBar.border": border,
+        "activityBar.background": surface,
+        "activityBar.foreground": foreground,
+        "activityBarBadge.background": accent,
+        "activityBarBadge.foreground": accent_foreground,
+        "titleBar.activeBackground": surface,
+        "titleBar.activeForeground": foreground,
+        "statusBar.background": surface_elevated,
+        "statusBar.foreground": foreground,
+        "tab.activeBackground": background,
+        "tab.activeForeground": foreground,
+        "tab.inactiveBackground": surface,
+        "tab.inactiveForeground": muted,
+        "tab.activeBorderTop": accent,
+        "panel.background": surface,
+        "panel.border": border,
+        "terminal.background": background,
+        "terminal.foreground": foreground,
+        "focusBorder": accent,
+        "button.background": accent,
+        "button.foreground": accent_foreground,
+    }))
+}
+
 /// Build JSONC setting operations for colors and layout/toolbar ergonomics.
 pub fn build_settings_ops(theme: &ThemeManifest, label: &str) -> CoreResult<Vec<PatchOp>> {
     let editor = &theme.ergonomics.editor;
@@ -527,6 +601,10 @@ pub fn build_settings_ops(theme: &ThemeManifest, label: &str) -> CoreResult<Vec<
     // VS Code settings keys are flat dotted strings, so every key uses a
     // quoted bracket segment instead of nested objects.
     set("[\"workbench.colorTheme\"]", json!(label));
+    set(
+        "[\"workbench.colorCustomizations\"]",
+        build_live_color_customizations(theme)?,
+    );
     set(
         "[\"workbench.activityBar.location\"]",
         json!(activity_bar_location),

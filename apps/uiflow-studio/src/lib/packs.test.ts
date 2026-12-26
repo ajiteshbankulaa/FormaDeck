@@ -42,6 +42,6 @@ describe("Theme pack serialization & diffs", () => {
     const diffs = generateToolDiffs(INITIAL_PACKS[1]!, INITIAL_TOOLS, INITIAL_PACKS[0]!);
     const enabledCount = INITIAL_TOOLS.filter((t) => t.enabled).length;
     expect(diffs.length).toBe(enabledCount);
-    expect(diffs.some((d) => d.toolId === "zed")).toBe(false);
+    expect(diffs.some((d) => d.toolId === "editor.cursor")).toBe(false);
   });
 });

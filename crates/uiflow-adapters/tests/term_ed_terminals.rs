@@ -111,7 +111,7 @@ fn registers_six_terminal_adapters_with_distinct_ids() {
     }
     let bundle = AdapterBundle::discover_all();
     assert_eq!(bundle.terminals.len(), 6);
-    assert_eq!(bundle.editors.len(), 5);
+    assert_eq!(bundle.editors.len(), 6);
     assert_eq!(
         bundle.total_count(),
         bundle.terminals.len() + bundle.editors.len() + bundle.agents.len()

@@ -351,6 +351,7 @@ async fn dispatch(cli: Cli) -> CoreResult<CommandOutput> {
             let options = ApplyOptions {
                 dry_run,
                 headless,
+                target_filter: None,
             };
             let report: ApplyReport =
                 apply_pack_with(&env, &pack, &options, &gate, &audit, &patcher, &cli_actor())

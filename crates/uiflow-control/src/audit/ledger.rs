@@ -3,7 +3,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+/// Process-wide serialization lock so multiple `HashChainedLedger` instances
+/// pointing at the same file never interleave sequence numbers or hashes.
+fn process_append_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 use serde::{Deserialize, Serialize};
 use uiflow_core::{
@@ -61,11 +68,26 @@ impl HashChainedLedger {
     }
 
     /// Append an entry, assigning sequence number, `prev_hash`, and `entry_hash`.
+    ///
+    /// Synchronizes against other `HashChainedLedger` handles in the same
+    /// process by checking the on-disk tail under a process-wide mutex.
     pub fn append_entry(&self, mut entry: AuditEntry) -> CoreResult<AuditEntry> {
+        let _global_guard = process_append_lock()
+            .lock()
+            .map_err(|_| CoreError::Internal("global ledger mutex poisoned".into()))?;
         let mut head = self
             .head
             .lock()
             .map_err(|_| CoreError::Internal("ledger mutex poisoned".into()))?;
+        let existing = read_entries(&self.path)?;
+        if existing.len() as u64 > head.next_seq {
+            verify_audit_chain(&existing)?;
+            head.next_seq = existing.len() as u64;
+            head.last_hash = existing
+                .last()
+                .map(|item| item.entry_hash.clone())
+                .unwrap_or_else(|| GENESIS_HASH.to_string());
+        }
         entry.finalize(head.next_seq, head.last_hash.clone())?;
         let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
         let line = serde_json::to_string(&entry)?;

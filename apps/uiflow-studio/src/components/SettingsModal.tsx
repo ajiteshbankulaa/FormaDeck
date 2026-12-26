@@ -5,9 +5,12 @@ import { Icon } from "./icons";
 import { Badge, Button, Eyebrow, IconButton, Toggle } from "./ui";
 
 export function SettingsModal() {
-  const { state, dispatch, refreshDaemon } = useStudio();
+  const { state, dispatch, refreshDaemon, refreshEnvironment, resetToolReal } = useStudio();
 
   if (!state.settingsOpen) return null;
+
+  const detectedTools = state.tools.filter((t) => t.detected);
+  const undetectedTools = state.tools.filter((t) => !t.detected);
 
   return (
     <div
@@ -27,7 +30,7 @@ export function SettingsModal() {
             <div>
               <h2 className="text-sm font-semibold text-fg">Settings</h2>
               <p className="text-[11px] text-muted">
-                Appearance, navigation layout, synced tools, and daemon connection.
+                Appearance, navigation layout, detected dev tools, and live bridge.
               </p>
             </div>
           </div>
@@ -116,28 +119,72 @@ export function SettingsModal() {
             </div>
           </section>
 
-          {/* Synced tools */}
+          {/* Detected tools */}
           <section className="space-y-2.5">
-            <Eyebrow>Synced Dev Tools</Eyebrow>
+            <div className="flex items-center justify-between">
+              <Eyebrow>Detected Dev Tools ({detectedTools.length})</Eyebrow>
+              <Button size="xs" variant="ghost" icon="refresh" onClick={() => void refreshEnvironment()}>
+                Rescan
+              </Button>
+            </div>
             <div className="panel-inset divide-y divide-line-soft px-3 py-1">
-              {state.tools.map((tool) => (
-                <div key={tool.id} className="flex items-center gap-3 py-1">
+              {detectedTools.map((tool) => (
+                <div key={tool.id} className="flex items-center gap-3 py-1.5">
                   <div className="min-w-0 flex-1">
                     <Toggle
                       checked={tool.enabled}
                       onChange={() => dispatch({ type: "toggleTool", toolId: tool.id })}
                       label={tool.name}
-                      description={tool.configPath}
+                      description={tool.capabilities}
                     />
+                    <div className="mt-0.5 truncate pl-0.5 font-mono text-[9.5px] text-faint">
+                      {tool.configPath}
+                      {tool.statusDetail ? ` · ${tool.statusDetail}` : ""}
+                    </div>
                   </div>
                   <Button
                     size="xs"
                     variant="ghost"
-                    disabled={!tool.appliedPackId}
-                    onClick={() => dispatch({ type: "resetTool", toolId: tool.id })}
+                    onClick={() => void resetToolReal(tool.id)}
                   >
                     Reset
                   </Button>
+                </div>
+              ))}
+            </div>
+            {undetectedTools.length > 0 ? (
+              <div className="space-y-1 text-[10.5px] text-faint">
+                <div>
+                  Also supported (not detected):{" "}
+                  {undetectedTools.map((t) => t.name).join(", ")}
+                </div>
+                {undetectedTools
+                  .filter((t) => t.statusDetail && t.statusDetail !== "Not detected" && t.statusDetail !== "Not installed")
+                  .map((t) => (
+                    <div key={t.id} className="text-[10px] text-warn/85">
+                      · {t.name}: {t.statusDetail}
+                    </div>
+                  ))}
+              </div>
+            ) : null}
+          </section>
+
+          {/* Extended Dev Tools (Docker, Git, gh, lazygit) */}
+          <section className="space-y-2.5">
+            <Eyebrow>Containers & Version Control</Eyebrow>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {state.extendedTools.map((ext) => (
+                <div
+                  key={ext.id}
+                  className="panel-inset flex items-center justify-between gap-2 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-fg">{ext.name}</div>
+                    <div className="truncate text-[10px] text-faint">{ext.detail}</div>
+                  </div>
+                  <Badge tone={ext.running ? "ok" : ext.installed ? "neutral" : "muted"}>
+                    {ext.running ? "active" : ext.installed ? "installed" : "missing"}
+                  </Badge>
                 </div>
               ))}
             </div>
@@ -145,19 +192,19 @@ export function SettingsModal() {
 
           {/* Daemon connection */}
           <section className="space-y-2.5">
-            <Eyebrow>Local Daemon (`uiflowd`)</Eyebrow>
+            <Eyebrow>Local Control API</Eyebrow>
             <div className="panel-inset flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Badge tone={state.daemon.connected ? "ok" : "neutral"} mono>
-                    {state.daemon.connected ? "connected" : "standalone"}
+                  <Badge tone={state.daemon.connected || state.nativeHydrated ? "ok" : "neutral"} mono>
+                    {state.daemon.connected ? "uiflowd connected" : state.nativeHydrated ? "embedded bridge" : "browser preview"}
                   </Badge>
                   <span className="font-mono text-[11px] text-muted">{state.daemon.baseUrl}</span>
                 </div>
                 <p className="text-[11px] text-faint">
-                  {state.daemon.connected
-                    ? `Live bridge active · schema ${state.daemon.health?.schema_version ?? "1.0.0"}`
-                    : (state.daemon.error ?? "Run uiflowd to sync live agent events and config applies.")}
+                  {state.nativeHydrated
+                    ? "Real adapters, packs, live hook ingestion, and OS overlays are active."
+                    : (state.daemon.error ?? "Open the desktop app to enable real file syncing & overlays.")}
                 </p>
               </div>
               <Button size="xs" icon="refresh" onClick={() => void refreshDaemon()}>

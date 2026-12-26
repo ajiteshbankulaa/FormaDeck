@@ -1,4 +1,4 @@
-//! Editor adapters (VS Code, Cursor, Windsurf, Zed, Neovim).
+//! Editor adapters (VS Code, Cursor, Windsurf, Antigravity, Zed, Neovim).
 
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ pub fn register() -> Vec<Arc<dyn TargetAdapter>> {
         Arc::new(VSCodeFamilyAdapter::from_env(VSCodeBrand::VsCode)),
         Arc::new(VSCodeFamilyAdapter::from_env(VSCodeBrand::Cursor)),
         Arc::new(VSCodeFamilyAdapter::from_env(VSCodeBrand::Windsurf)),
+        Arc::new(VSCodeFamilyAdapter::from_env(VSCodeBrand::Antigravity)),
         Arc::new(ZedAdapter::from_env()),
         Arc::new(NeovimAdapter::from_env()),
     ]

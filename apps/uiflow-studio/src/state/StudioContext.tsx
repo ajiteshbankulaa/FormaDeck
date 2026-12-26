@@ -8,15 +8,29 @@ import {
   type Dispatch,
   type ReactNode,
 } from "react";
-import { fetchDaemonSnapshot, isTauriRuntime, resolveEscalationViaDaemon } from "../lib/daemon";
+import {
+  applyPackNative,
+  detectEnvironment,
+  fetchDaemonSnapshot,
+  fetchLiveActivity,
+  isTauriRuntime,
+  resetToolNative,
+  resolveEscalationViaDaemon,
+  syncDesktopOverlays,
+  undoApplyNative,
+} from "../lib/daemon";
 import { createInitialState } from "../lib/packs";
-import type { StudioAction, StudioState } from "../lib/types";
+import type { StudioAction, StudioState, SyncedTool } from "../lib/types";
 import { studioReducer } from "./reducer";
 
 interface StudioContextValue {
   state: StudioState;
   dispatch: Dispatch<StudioAction>;
   refreshDaemon: () => Promise<void>;
+  refreshEnvironment: () => Promise<void>;
+  applyPackReal: (packId?: string, useDraft?: boolean) => Promise<void>;
+  undoApplyReal: () => Promise<void>;
+  resetToolReal: (toolId: string) => Promise<void>;
   resolveEscalation: (id: string, approved: boolean, note?: string) => Promise<void>;
 }
 
@@ -43,27 +57,182 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }, [state.navLayout]);
 
+  const refreshEnvironment = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    const env = await detectEnvironment();
+    if (!env) return;
+    const tools: SyncedTool[] = env.tools.map((t) => ({
+      id: t.id,
+      name: t.displayName,
+      kind:
+        t.kind === "terminal" || t.kind === "editor" || t.kind === "agent"
+          ? t.kind
+          : "agent",
+      configPath: t.configPath,
+      capabilities: t.capabilities,
+      statusDetail: t.statusDetail,
+      detected: t.detected,
+      enabled: t.detected,
+      appliedPackId: t.detected ? env.activePackId : null,
+    }));
+    dispatch({
+      type: "hydrateEnvironment",
+      tools,
+      extendedTools: env.extendedTools,
+      activePackId: env.activePackId,
+      recentTxIds: env.recentTxIds,
+    });
+  }, []);
+
   const refreshDaemon = useCallback(async () => {
     const snapshot = await fetchDaemonSnapshot();
     dispatch({ type: "setDaemonSnapshot", snapshot });
-  }, []);
+    await refreshEnvironment();
+  }, [refreshEnvironment]);
 
+  // Hydrate real installed tools, packs, and live running apps in Tauri desktop mode.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
-    const poll = async () => {
-      const snapshot = await fetchDaemonSnapshot();
-      if (!cancelled) dispatch({ type: "setDaemonSnapshot", snapshot });
+    const boot = async () => {
+      await refreshEnvironment();
+      const [snapshot, live] = await Promise.all([
+        fetchDaemonSnapshot(),
+        fetchLiveActivity(),
+      ]);
+      if (cancelled) return;
+      dispatch({ type: "setDaemonSnapshot", snapshot });
+      if (live) dispatch({ type: "setLiveRunningApps", apps: live.runningApps });
     };
-    void poll();
-    const interval = window.setInterval(() => {
-      void poll();
-    }, 5000);
+    void boot();
+    const interval = window.setInterval(async () => {
+      const [snapshot, live] = await Promise.all([
+        fetchDaemonSnapshot(),
+        fetchLiveActivity(),
+      ]);
+      if (cancelled) return;
+      dispatch({ type: "setDaemonSnapshot", snapshot });
+      if (live) dispatch({ type: "setLiveRunningApps", apps: live.runningApps });
+    }, 6000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, []);
+  }, [refreshEnvironment]);
+
+  // Keep OS-level desktop overlay windows synced whenever companion settings or aesthetic change.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const avatar =
+      state.avatars.find((a) => a.id === state.companion.avatarId) ?? state.avatars[0];
+    void syncDesktopOverlays({
+      characterEnabled: state.companion.characterEnabled,
+      edgeDrawerEnabled: state.companion.edgeDrawerEnabled,
+      avatarId: state.companion.avatarId,
+      avatarStyle: avatar?.style ?? "bot",
+      avatarAccent: avatar?.accent ?? "#7c8cff",
+      avatarSecondary: avatar?.secondary ?? "#5eead4",
+      avatarName: avatar?.name ?? "Kuro Bot",
+      avatarPreviewDataUrl: avatar?.previewDataUrl ?? null,
+      state: state.companion.state,
+      statusText: state.companion.statusText,
+      corner: state.companion.corner,
+      size: state.companion.size,
+      opacity: state.companion.opacity,
+      clickThrough: state.companion.clickThrough,
+      aesthetic: state.aesthetic,
+    });
+  }, [state.companion, state.avatars, state.aesthetic]);
+
+  const applyPackReal = useCallback(
+    async (packId?: string, useDraft?: boolean) => {
+      const enabledIds = state.tools.filter((t) => t.enabled && t.detected).map((t) => t.id);
+      const targetPack = useDraft
+        ? state.draftPack
+        : (state.packs.find((p) => p.id === (packId ?? state.selectedPackId)) ??
+          state.packs[0]!);
+
+      if (!isTauriRuntime()) {
+        dispatch({ type: "applyPack", packId, useDraft });
+        return;
+      }
+
+      const BUNDLED_IDS = new Set([
+        "cyberdeck-kuro",
+        "cozy-matcha-lofi",
+        "minimal-ink",
+        "anime-sakura",
+        "retro-amber-crt",
+      ]);
+      const shouldMaterialize = useDraft || !BUNDLED_IDS.has(targetPack.id);
+      const res = await applyPackNative(
+        targetPack.id,
+        shouldMaterialize ? targetPack : null,
+        enabledIds,
+      );
+      if (!res.ok) {
+        dispatch({ type: "pushToast", tone: "danger", text: res.error });
+        return;
+      }
+      dispatch({
+        type: "applyPack",
+        packId: targetPack.id,
+        useDraft,
+        txId: res.report.tx_id,
+      });
+      const written = res.report.files_written.length;
+      dispatch({
+        type: "pushToast",
+        tone: "ok",
+        text: written > 0
+          ? `Applied ${targetPack.name} · updated ${written} real config file${written === 1 ? "" : "s"}`
+          : `${targetPack.name} is already up to date across your tools`,
+      });
+      await refreshEnvironment();
+    },
+    [state.tools, state.draftPack, state.packs, state.selectedPackId, refreshEnvironment],
+  );
+
+  const undoApplyReal = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      dispatch({ type: "undoApply" });
+      return;
+    }
+    const txId = state.history[0]?.txId ?? null;
+    const res = await undoApplyNative(txId);
+    if (!res.ok) {
+      dispatch({ type: "pushToast", tone: "danger", text: res.error });
+      return;
+    }
+    dispatch({ type: "undoApply" });
+    const count =
+      res.report.restored.length +
+      res.report.removed.length +
+      res.report.agent_restored.length;
+    dispatch({
+      type: "pushToast",
+      tone: "info",
+      text: `Restored ${count} file${count === 1 ? "" : "s"} from backup`,
+    });
+    await refreshEnvironment();
+  }, [state.history, refreshEnvironment]);
+
+  const resetToolReal = useCallback(
+    async (toolId: string) => {
+      if (!isTauriRuntime()) {
+        dispatch({ type: "resetTool", toolId });
+        return;
+      }
+      const res = await resetToolNative(toolId);
+      if (!res.ok) {
+        dispatch({ type: "pushToast", tone: "danger", text: res.error ?? "Reset failed." });
+        return;
+      }
+      dispatch({ type: "resetTool", toolId });
+      await refreshEnvironment();
+    },
+    [refreshEnvironment],
+  );
 
   const resolveEscalation = useCallback(
     async (id: string, approved: boolean, note?: string) => {
@@ -90,8 +259,25 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ state, dispatch, refreshDaemon, resolveEscalation }),
-    [state, refreshDaemon, resolveEscalation],
+    () => ({
+      state,
+      dispatch,
+      refreshDaemon,
+      refreshEnvironment,
+      applyPackReal,
+      undoApplyReal,
+      resetToolReal,
+      resolveEscalation,
+    }),
+    [
+      state,
+      refreshDaemon,
+      refreshEnvironment,
+      applyPackReal,
+      undoApplyReal,
+      resetToolReal,
+      resolveEscalation,
+    ],
   );
 
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;

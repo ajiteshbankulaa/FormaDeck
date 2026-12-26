@@ -1,7 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for FormaDeck Studio main window.",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Default capabilities for FormaDeck Studio and its desktop overlay windows.",
+  "windows": ["main", "companion-pet", "edge-drawer"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize"
+  ]
 }

@@ -108,6 +108,21 @@ async fn ledger_is_hash_chained_and_detects_tampering() {
     // A missing ledger is a valid empty chain.
     let empty = verify_chain(dir.file("missing.jsonl")).expect("empty chain");
     assert_eq!(empty.entries, 0);
+
+    // Two concurrently open handles to the same ledger file stay chain-valid.
+    let shared_path = dir.file("shared.jsonl");
+    let handle_a = HashChainedLedger::open(&shared_path).expect("open A");
+    let handle_b = HashChainedLedger::open(&shared_path).expect("open B");
+    let e0 = handle_a
+        .append_entry(test_entry("theme.apply", AuditDecision::Allow))
+        .expect("append A");
+    let e1 = handle_b
+        .append_entry(test_entry("theme.apply", AuditDecision::Allow))
+        .expect("append B");
+    assert_eq!(e0.seq, 0);
+    assert_eq!(e1.seq, 1);
+    assert_eq!(e1.prev_hash, e0.entry_hash);
+    assert_eq!(verify_chain(&shared_path).expect("verify shared").entries, 2);
     assert_eq!(empty.head_hash, uiflow_core::GENESIS_HASH);
 }
 

@@ -102,8 +102,20 @@ export interface SyncedTool {
   name: string;
   kind: "terminal" | "editor" | "agent";
   configPath: string;
+  capabilities?: string;
+  statusDetail?: string;
+  detected: boolean;
   enabled: boolean;
   appliedPackId: string | null;
+}
+
+export interface ExtendedTool {
+  id: string;
+  name: string;
+  kind: string;
+  installed: boolean;
+  running: boolean;
+  detail: string;
 }
 
 export interface ToolDiff {
@@ -112,6 +124,7 @@ export interface ToolDiff {
   path: string;
   before: string[];
   after: string[];
+  rawPreview?: string;
 }
 
 export interface AvatarOption {
@@ -197,6 +210,7 @@ export interface AppliedHistoryEntry {
   previousPackId: string | null;
   appliedAt: string;
   toolIds: string[];
+  txId?: string | null;
 }
 
 export interface StudioState {
@@ -213,6 +227,9 @@ export interface StudioState {
   editorMode: EditorMode;
   codeFormat: CodeFormat;
   tools: SyncedTool[];
+  extendedTools: ExtendedTool[];
+  liveRunningApps: string[];
+  nativeHydrated: boolean;
   history: AppliedHistoryEntry[];
   avatars: AvatarOption[];
   companion: CompanionConfig;
@@ -247,7 +264,16 @@ export type StudioAction =
   | { type: "saveDraftAsPack"; name: string }
   | { type: "toggleTool"; toolId: string }
   | { type: "resetTool"; toolId: string }
-  | { type: "applyPack"; packId?: string; useDraft?: boolean }
+  | {
+      type: "hydrateEnvironment";
+      tools: SyncedTool[];
+      extendedTools: ExtendedTool[];
+      activePackId: string | null;
+      recentTxIds: string[];
+      bundledPacks?: ThemePack[];
+    }
+  | { type: "setLiveRunningApps"; apps: string[] }
+  | { type: "applyPack"; packId?: string; useDraft?: boolean; txId?: string | null }
   | { type: "undoApply" }
   | { type: "setCompanionPreset"; preset: CompanionPreset }
   | { type: "patchCompanion"; patch: Partial<CompanionConfig> }

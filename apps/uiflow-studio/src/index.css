@@ -163,6 +163,13 @@ html[data-aesthetic="glass"] {
   input[type="range"] {
     accent-color: var(--fd-accent);
   }
+
+  html.overlay-transparent,
+  html.overlay-transparent body {
+    background: transparent !important;
+    background-image: none !important;
+    overflow: hidden;
+  }
 }
 
 @layer components {

@@ -1,4 +1,4 @@
-import type { DaemonSnapshot } from "./types";
+import type { DaemonSnapshot, ThemePack } from "./types";
 
 export const DEFAULT_DAEMON_URL = "http://127.0.0.1:17777";
 
@@ -48,14 +48,9 @@ function normalizeSnapshot(raw: unknown, fallbackError: string): DaemonSnapshot 
   };
 }
 
-/**
- * Ask the Tauri bridge for a loopback `uiflowd` snapshot (pending HOOTL queue,
- * verified policy, audit head, visual signal). The bridge reads the admin token
- * from `~/.uiflow/state/admin-token`; it never exposes it to the webview.
- */
 export async function fetchDaemonSnapshot(): Promise<DaemonSnapshot> {
   if (!isTauriRuntime()) {
-    return offlineSnapshot("Browser preview — desktop bridge inactive, using local demo data.");
+    return offlineSnapshot("Browser preview — desktop bridge inactive, using local preview data.");
   }
   try {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -71,7 +66,6 @@ export interface ResolveResult {
   error?: string;
 }
 
-/** Resolve a pending escalation through `POST /v1/escalations/{id}/resolve`. */
 export async function resolveEscalationViaDaemon(
   requestId: string,
   approved: boolean,
@@ -90,5 +84,248 @@ export async function resolveEscalationViaDaemon(
     return { ok: true };
   } catch (error) {
     return { ok: false, error: toErrorMessage(error, "Escalation resolve failed.") };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Real in-process Tauri desktop commands                              */
+/* ------------------------------------------------------------------ */
+
+export interface NativeDetectedTool {
+  id: string;
+  displayName: string;
+  kind: "terminal" | "editor" | "agent" | string;
+  detected: boolean;
+  configPath: string;
+  capabilities: string;
+  statusDetail: string;
+}
+
+export interface NativeExtendedTool {
+  id: string;
+  name: string;
+  kind: string;
+  installed: boolean;
+  running: boolean;
+  detail: string;
+}
+
+export interface EnvironmentSnapshot {
+  uiflowHome: string;
+  bundledPacksDir: string;
+  activePackId: string | null;
+  detectedCount: number;
+  totalCount: number;
+  tools: NativeDetectedTool[];
+  extendedTools: NativeExtendedTool[];
+  packs: Array<Record<string, unknown>>;
+  recentTxIds: string[];
+}
+
+export interface NativeTargetApplyReport {
+  adapter_id: string;
+  display_name: string;
+  kind: string;
+  detected: boolean;
+  status: string;
+  files: string[];
+  preview: string | null;
+  note: string | null;
+}
+
+export interface NativeApplyReport {
+  pack_id: string;
+  pack_name: string;
+  dry_run: boolean;
+  tx_id: string | null;
+  changed: boolean;
+  files_written: string[];
+  files_removed: string[];
+  targets: NativeTargetApplyReport[];
+}
+
+export interface NativeUndoReport {
+  tx_id: string;
+  already_rolled_back: boolean;
+  restored: string[];
+  removed: string[];
+  agent_restored: string[];
+}
+
+export interface LiveActivitySnapshot {
+  runningApps: string[];
+  dockerContainers: Array<{ name: string; status: string; image: string }>;
+  git: { branch: string; changedFiles: number; root: string } | null;
+  checkedAt: string;
+}
+
+export interface OverlaySyncPayload {
+  characterEnabled: boolean;
+  edgeDrawerEnabled: boolean;
+  avatarId: string;
+  avatarStyle: string;
+  avatarAccent: string;
+  avatarSecondary: string;
+  avatarName: string;
+  avatarPreviewDataUrl?: string | null;
+  state: string;
+  statusText: string;
+  corner: string;
+  size: number;
+  opacity: number;
+  clickThrough: boolean;
+  aesthetic: string;
+}
+
+function toCustomPackInput(pack: ThemePack) {
+  return {
+    id: pack.id,
+    name: pack.name,
+    tagline: pack.tagline,
+    bg: pack.tokens.bg,
+    surface: pack.tokens.surface,
+    accent: pack.tokens.accent,
+    secondary: pack.tokens.secondary,
+    text: pack.tokens.text,
+    muted: pack.tokens.muted,
+    font_family: pack.typography.fontFamily,
+    font_size: pack.typography.fontSize,
+    line_height: pack.typography.lineHeight,
+    density: pack.ergonomics.density,
+    tab_width: pack.ergonomics.tabWidth,
+    terminal_padding: pack.ergonomics.terminalPadding,
+  };
+}
+
+export async function detectEnvironment(): Promise<EnvironmentSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<EnvironmentSnapshot>("uiflow_detect_environment");
+  } catch {
+    return null;
+  }
+}
+
+export async function previewPackDiffNative(
+  packId: string,
+  customPack: ThemePack | null,
+  enabledToolIds: string[],
+): Promise<{ ok: true; report: NativeApplyReport } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop runtime required for real file diffs." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const report = await invoke<NativeApplyReport>("uiflow_preview_diff", {
+      packId,
+      customPack: customPack ? toCustomPackInput(customPack) : null,
+      enabledToolIds,
+    });
+    return { ok: true, report };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Preview diff failed.") };
+  }
+}
+
+export async function applyPackNative(
+  packId: string,
+  customPack: ThemePack | null,
+  enabledToolIds: string[],
+): Promise<{ ok: true; report: NativeApplyReport } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop runtime required to write config files." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const report = await invoke<NativeApplyReport>("uiflow_apply_pack", {
+      packId,
+      customPack: customPack ? toCustomPackInput(customPack) : null,
+      enabledToolIds,
+    });
+    return { ok: true, report };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Apply failed.") };
+  }
+}
+
+export async function undoApplyNative(
+  txId?: string | null,
+): Promise<{ ok: true; report: NativeUndoReport } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop runtime required to undo." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const report = await invoke<NativeUndoReport>("uiflow_undo_apply", {
+      txId: txId ?? null,
+    });
+    return { ok: true, report };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Undo failed.") };
+  }
+}
+
+export async function resetToolNative(toolId: string): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop runtime required to reset tool." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_reset_tool", { toolId });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Reset failed.") };
+  }
+}
+
+export async function fetchLiveActivity(): Promise<LiveActivitySnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<LiveActivitySnapshot>("uiflow_live_activity");
+  } catch {
+    return null;
+  }
+}
+
+export async function syncDesktopOverlays(payload: OverlaySyncPayload): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_sync_overlays", { payload });
+  } catch {
+    // ignore in tests
+  }
+}
+
+export async function getOverlayState(): Promise<OverlaySyncPayload | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const state = await invoke<OverlaySyncPayload | null>("uiflow_get_overlay_state");
+    return state ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setEdgeDrawerExpanded(expanded: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_set_edge_drawer_expanded", { expanded });
+  } catch {
+    // ignore
+  }
+}
+
+export async function focusStudioWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_focus_studio_window");
+  } catch {
+    // ignore
   }
 }

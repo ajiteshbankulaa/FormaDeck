@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Icon } from "../components/icons";
+import { PackArtwork } from "../components/PackArtwork";
 import { Badge, Button, EmptyState, Eyebrow, Panel } from "../components/ui";
-import { UnifiedPreview } from "../components/UnifiedPreview";
 import { cn } from "../lib/format";
 import type { PackCategory } from "../lib/types";
 import { useStudio } from "../state/StudioContext";
@@ -18,8 +18,9 @@ const CATEGORIES: Array<{ id: PackCategory; label: string }> = [
 ];
 
 export function Marketplace() {
-  const { state, dispatch } = useStudio();
-  const enabledTools = state.tools.filter((t) => t.enabled);
+  const { state, dispatch, applyPackReal, undoApplyReal } = useStudio();
+  const detectedTools = state.tools.filter((t) => t.detected);
+  const enabledDetected = detectedTools.filter((t) => t.enabled);
 
   const filteredPacks = useMemo(() => {
     const q = state.search.trim().toLowerCase();
@@ -52,11 +53,8 @@ export function Marketplace() {
         <div>
           <Eyebrow>Marketplace</Eyebrow>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-fg">
-            Unified Workspace Packs
+            Curated Packs
           </h1>
-          <p className="mt-1 text-xs text-muted">
-            One click applies matching colors, fonts, ergonomics, and companions across your dev tools.
-          </p>
         </div>
         <label className="relative block w-full sm:w-64">
           <Icon
@@ -102,14 +100,19 @@ export function Marketplace() {
         <Panel className="overflow-hidden p-5">
           <div className="grid items-center gap-6 lg:grid-cols-[1.1fr_1fr]">
             <div className="space-y-3">
-              <Badge tone="accent">Featured Pack</Badge>
+              <div className="flex items-center gap-2">
+                <Badge tone="accent">Featured</Badge>
+                {featuredPack.id === state.activePackId ? (
+                  <Badge tone="ok">Active</Badge>
+                ) : null}
+              </div>
               <h2 className="text-xl font-semibold tracking-tight text-fg">
                 {featuredPack.name}
               </h2>
               <p className="max-w-lg text-xs leading-relaxed text-muted">
                 {featuredPack.tagline}
               </p>
-              <div className="flex h-2.5 w-44 overflow-hidden rounded-full border border-black/15">
+              <div className="flex h-2 w-48 overflow-hidden rounded-full border border-black/15">
                 {Object.values(featuredPack.tokens)
                   .slice(0, 5)
                   .map((hex) => (
@@ -120,11 +123,9 @@ export function Marketplace() {
                 <Button
                   variant="primary"
                   icon="check"
-                  onClick={() =>
-                    dispatch({ type: "applyPack", packId: featuredPack.id })
-                  }
+                  onClick={() => void applyPackReal(featuredPack.id)}
                 >
-                  Apply to {enabledTools.length} tools
+                  Apply to {enabledDetected.length} tools
                 </Button>
                 <Button
                   variant="secondary"
@@ -133,33 +134,31 @@ export function Marketplace() {
                     dispatch({ type: "openInEditor", packId: featuredPack.id })
                   }
                 >
-                  Customize in Editor
+                  Customize
                 </Button>
                 <Button
                   variant="ghost"
                   icon="undo"
                   disabled={state.history.length === 0}
-                  onClick={() => dispatch({ type: "undoApply" })}
+                  onClick={() => void undoApplyReal()}
                 >
                   Undo
                 </Button>
               </div>
             </div>
-            <UnifiedPreview
-              pack={featuredPack}
-              compact
-              agentLabel="Claude Code · Synced"
-            />
+            <PackArtwork pack={featuredPack} />
           </div>
         </Panel>
       ) : null}
 
       {/* Main gallery + Quick Preview split */}
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_316px]">
         <section className="space-y-3">
           <div className="flex items-center justify-between">
-            <Eyebrow>Curated Packs ({filteredPacks.length})</Eyebrow>
-            <span className="text-[11px] text-faint">Marketplace sync ready</span>
+            <Eyebrow>Curated Packs</Eyebrow>
+            <span className="font-mono text-[10.5px] text-faint">
+              {filteredPacks.length} pack{filteredPacks.length === 1 ? "" : "s"}
+            </span>
           </div>
 
           {filteredPacks.length === 0 ? (
@@ -192,16 +191,14 @@ export function Marketplace() {
                     data-testid={`pack-card-${pack.id}`}
                     onClick={() => dispatch({ type: "selectPack", packId: pack.id })}
                     className={cn(
-                      "panel group flex flex-col gap-3 p-3 text-left transition-all hover:-translate-y-0.5",
-                      selected && "ring-1 ring-accent border-accent",
+                      "panel group flex flex-col gap-2.5 overflow-hidden p-2.5 text-left transition-all duration-150 hover:-translate-y-0.5",
+                      selected && "border-accent ring-1 ring-accent",
                     )}
                   >
-                    <UnifiedPreview
-                      pack={pack}
-                      compact
-                      className="pointer-events-none"
-                    />
-                    <div className="flex h-2 w-full overflow-hidden rounded-full border border-black/10">
+                    <PackArtwork pack={pack} />
+
+                    {/* Edge-to-edge 5-color palette bar */}
+                    <div className="flex h-[5px] w-full overflow-hidden rounded-full">
                       {Object.values(pack.tokens)
                         .slice(0, 5)
                         .map((hex) => (
@@ -212,25 +209,27 @@ export function Marketplace() {
                           />
                         ))}
                     </div>
-                    <div className="w-full space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-semibold text-fg">
+
+                    {/* Clean single-line footer: Name left, tool icons right */}
+                    <div className="flex w-full items-center justify-between gap-2 px-0.5 pb-0.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[13px] font-medium text-fg">
                           {pack.name}
                         </span>
                         {active ? (
-                          <Badge tone="ok">Active</Badge>
-                        ) : pack.avatarId ? (
-                          <Badge tone="accent">+Pet</Badge>
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok"
+                            title="Active pack"
+                          />
                         ) : null}
                       </div>
-                      <p className="line-clamp-2 text-[11px] leading-snug text-muted">
-                        {pack.tagline}
-                      </p>
-                      <div className="flex items-center gap-1.5 pt-1 text-[10px] text-faint">
-                        <Icon name="terminal" className="h-3 w-3" />
-                        <Icon name="code" className="h-3 w-3" />
-                        <Icon name="bot" className="h-3 w-3" />
-                        <span className="ml-auto font-mono">{pack.author}</span>
+                      <div className="flex shrink-0 items-center gap-1.5 text-faint">
+                        <Icon name="terminal" className="h-3.5 w-3.5" />
+                        <Icon name="code" className="h-3.5 w-3.5" />
+                        <Icon name="bot" className="h-3.5 w-3.5" />
+                        {pack.avatarId ? (
+                          <Icon name="sparkles" className="h-3.5 w-3.5 text-accent" />
+                        ) : null}
                       </div>
                     </div>
                   </button>
@@ -243,39 +242,62 @@ export function Marketplace() {
         {/* Right Quick Preview panel */}
         <Panel as="aside" className="sticky top-4 space-y-4 p-4">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <Eyebrow>Quick Preview</Eyebrow>
-              <h3 className="mt-1 text-base font-semibold text-fg">
+              <h3 className="mt-1 truncate text-base font-semibold text-fg">
                 {selectedPack.name}
               </h3>
-              <p className="mt-0.5 text-[11px] text-muted">
+              <p className="mt-0.5 text-[11px] leading-snug text-muted">
                 {selectedPack.tagline}
               </p>
             </div>
             {isSelectedActive ? <Badge tone="ok">Active</Badge> : null}
           </div>
 
-          <UnifiedPreview pack={selectedPack} compact />
+          <PackArtwork pack={selectedPack} />
 
           <div className="space-y-2">
-            <Eyebrow>Synced Targets ({enabledTools.length})</Eyebrow>
+            <div className="flex items-center justify-between">
+              <Eyebrow>Detected on PC ({detectedTools.length})</Eyebrow>
+              <button
+                type="button"
+                onClick={() => dispatch({ type: "setSettingsOpen", open: true })}
+                className="text-[10.5px] font-medium text-accent hover:underline"
+              >
+                Manage
+              </button>
+            </div>
             <div className="panel-inset divide-y divide-line-soft px-3 py-1">
-              {enabledTools.slice(0, 5).map((tool) => (
-                <div
-                  key={tool.id}
-                  className="flex items-center justify-between py-1.5 text-[11px]"
-                >
-                  <span className="text-fg">{tool.name}</span>
-                  <span className="font-mono text-[10px] text-muted">
-                    {tool.kind}
-                  </span>
+              {detectedTools.length === 0 ? (
+                <div className="py-2 text-[11px] text-faint">
+                  No compatible dev tools detected yet.
                 </div>
-              ))}
-              {enabledTools.length > 5 ? (
-                <div className="py-1.5 text-[10px] text-faint">
-                  +{enabledTools.length - 5} more enabled in Settings
-                </div>
-              ) : null}
+              ) : (
+                detectedTools.map((tool) => {
+                  const live = state.liveRunningApps.some(
+                    (app) => app.toLowerCase() === tool.name.toLowerCase(),
+                  );
+                  return (
+                    <div
+                      key={tool.id}
+                      className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 text-fg">
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                            live ? "bg-ok" : tool.enabled ? "bg-accent" : "bg-faint/40",
+                          )}
+                        />
+                        <span className="truncate">{tool.name}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[9.5px] text-faint">
+                        {live ? "running" : tool.kind}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -284,13 +306,12 @@ export function Marketplace() {
               variant="primary"
               className="w-full"
               icon="check"
-              onClick={() =>
-                dispatch({ type: "applyPack", packId: selectedPack.id })
-              }
+              disabled={enabledDetected.length === 0}
+              onClick={() => void applyPackReal(selectedPack.id)}
             >
               {isSelectedActive
-                ? `Re-apply to ${enabledTools.length} tools`
-                : `Apply Pack (${enabledTools.length} tools)`}
+                ? `Re-apply to ${enabledDetected.length} tools`
+                : `Apply Pack (${enabledDetected.length} tools)`}
             </Button>
             <div className="grid grid-cols-2 gap-2">
               <Button
@@ -324,7 +345,7 @@ export function Marketplace() {
                 size="xs"
                 className="w-full"
                 icon="undo"
-                onClick={() => dispatch({ type: "undoApply" })}
+                onClick={() => void undoApplyReal()}
               >
                 Undo last apply ({state.history[0]?.packName})
               </Button>

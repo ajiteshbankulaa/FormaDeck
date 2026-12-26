@@ -3,7 +3,7 @@ name = "uiflow-studio-tauri"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Thin Tauri v2 bridge for FormaDeck Studio (loopback uiflowd client)."
+description = "Native Tauri v2 desktop host for FormaDeck Studio with real adapter control and OS overlays."
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -13,3 +13,9 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+uiflow-core = { path = "../../../crates/uiflow-core" }
+uiflow-adapters = { path = "../../../crates/uiflow-adapters" }
+uiflow-assets = { path = "../../../crates/uiflow-assets" }
+uiflow-control = { path = "../../../crates/uiflow-control" }
+uiflow-app = { path = "../../../crates/uiflow-app", default-features = false }

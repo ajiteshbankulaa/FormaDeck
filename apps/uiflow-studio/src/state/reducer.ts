@@ -233,6 +233,43 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         toasts: pushToast(state, "info", "Tool reset to original config"),
       };
 
+    case "hydrateEnvironment": {
+      const activeId = action.activePackId ?? state.activePackId;
+      let packs = state.packs;
+      if (action.bundledPacks && action.bundledPacks.length > 0) {
+        const merged = [...state.packs];
+        for (const bp of action.bundledPacks) {
+          if (!merged.some((p) => p.id === bp.id)) {
+            merged.push(bp);
+          }
+        }
+        packs = merged;
+      }
+      const nextHistory =
+        state.history.length === 0 && action.recentTxIds.length > 0
+          ? action.recentTxIds.map((txId) => ({
+              packId: activeId,
+              packName: packs.find((p) => p.id === activeId)?.name ?? activeId,
+              previousPackId: null,
+              appliedAt: "Saved",
+              toolIds: action.tools.filter((t) => t.detected).map((t) => t.id),
+              txId,
+            }))
+          : state.history;
+      return {
+        ...state,
+        packs,
+        tools: action.tools,
+        extendedTools: action.extendedTools,
+        activePackId: activeId,
+        nativeHydrated: true,
+        history: nextHistory,
+      };
+    }
+
+    case "setLiveRunningApps":
+      return { ...state, liveRunningApps: action.apps };
+
     case "applyPack": {
       const targetPack = action.useDraft
         ? clonePack(state.draftPack)
@@ -270,6 +307,7 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
             previousPackId: state.activePackId,
             appliedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             toolIds: enabledTools.map((t) => t.id),
+            txId: action.txId ?? null,
           },
           ...state.history.slice(0, 9),
         ],

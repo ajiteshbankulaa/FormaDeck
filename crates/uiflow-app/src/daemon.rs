@@ -741,6 +741,7 @@ impl Daemon {
         let options = ApplyOptions {
             dry_run,
             headless: self.opts.headless,
+            target_filter: None,
         };
         let report = apply_pack_with(
             &self.opts.env,

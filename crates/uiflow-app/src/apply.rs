@@ -47,11 +47,13 @@ use crate::state::{
 pub const MAX_AGENT_SNAPSHOT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Options for [`apply_pack_with`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplyOptions {
     pub dry_run: bool,
     /// Skip coding-agent hook/statusline writes (terminals and editors still apply).
     pub headless: bool,
+    /// Optional whitelist of adapter IDs to apply; `None` applies all detected targets.
+    pub target_filter: Option<HashSet<String>>,
 }
 
 /// Per-target outcome shown by `diff`, `apply`, and `daemon` RPC methods.
@@ -203,6 +205,7 @@ fn build_plan_adapters(dirs: &EnvDirs) -> Vec<Box<dyn PlanAdapter>> {
         Box::new(VSCodeFamilyAdapter::from_env_dirs(VSCodeBrand::VsCode, dirs)),
         Box::new(VSCodeFamilyAdapter::from_env_dirs(VSCodeBrand::Cursor, dirs)),
         Box::new(VSCodeFamilyAdapter::from_env_dirs(VSCodeBrand::Windsurf, dirs)),
+        Box::new(VSCodeFamilyAdapter::from_env_dirs(VSCodeBrand::Antigravity, dirs)),
         Box::new(ZedAdapter::from_env_dirs(dirs)),
         Box::new(NeovimAdapter::from_env_dirs(dirs)),
     ]
@@ -508,6 +511,7 @@ async fn plan_targets(
     gate: &PolicyGate,
     dry_run: bool,
     headless: bool,
+    target_filter: Option<&HashSet<String>>,
 ) -> CoreResult<(Vec<PlannedTarget>, Vec<AgentWork>)> {
     let mut targets: Vec<PlannedTarget> = Vec::new();
     let mut works: Vec<AgentWork> = Vec::new();
@@ -518,6 +522,14 @@ async fn plan_targets(
         if !target.detected {
             targets.push(target);
             continue;
+        }
+        if let Some(filter) = target_filter {
+            if !filter.contains(&target.adapter_id) {
+                target.status = "skipped";
+                target.note = Some("disabled in target selection".into());
+                targets.push(target);
+                continue;
+            }
         }
         let policy = gate.evaluate_action(
             "theme.apply",
@@ -568,6 +580,14 @@ async fn plan_targets(
         if !target.detected {
             targets.push(target);
             continue;
+        }
+        if let Some(filter) = target_filter {
+            if !filter.contains(&target.adapter_id) {
+                target.status = "skipped";
+                target.note = Some("disabled in target selection".into());
+                targets.push(target);
+                continue;
+            }
         }
         let policy = gate.evaluate_action("theme.apply", "agent", CapabilityTier::L1Theme);
         target.policy = Some(policy.clone());
@@ -854,8 +874,15 @@ pub async fn apply_pack_with(
     let pack = resolve_pack(pack_spec, &env.paths, &env.bundled_packs_dir)?;
     let theme = pack.theme.clone();
     let user_home = env.paths.user_home().to_path_buf();
-    let (mut targets, mut works) =
-        plan_targets(env, &theme, gate, options.dry_run, options.headless).await?;
+    let (mut targets, mut works) = plan_targets(
+        env,
+        &theme,
+        gate,
+        options.dry_run,
+        options.headless,
+        options.target_filter.as_ref(),
+    )
+    .await?;
 
     // All-or-nothing preflight: any detected target denied by policy aborts before writes.
     let denied: Vec<&PlannedTarget> = targets
@@ -1268,7 +1295,7 @@ pub async fn diff_pack_with(
     gate: &PolicyGate,
 ) -> CoreResult<Value> {
     let pack = resolve_pack(pack_spec, &env.paths, &env.bundled_packs_dir)?;
-    let (targets, _works) = plan_targets(env, &pack.theme, gate, true, false).await?;
+    let (targets, _works) = plan_targets(env, &pack.theme, gate, true, false, None).await?;
     let user_home = env.paths.user_home();
     let reports: Vec<TargetApplyReport> = targets
         .iter()

@@ -17,9 +17,9 @@ const TOKEN_FIELDS: Array<{ key: keyof ThemeTokens; label: string }> = [
 ];
 
 export function Editor() {
-  const { state, dispatch } = useStudio();
+  const { state, dispatch, applyPackReal, undoApplyReal } = useStudio();
   const { draftPack, editorMode, codeFormat } = state;
-  const enabledTools = state.tools.filter((t) => t.enabled);
+  const enabledTools = state.tools.filter((t) => t.enabled && t.detected);
 
   const [codeText, setCodeText] = useState(() => serializePack(draftPack, codeFormat));
   const [parseError, setParseError] = useState<string | null>(null);
@@ -124,7 +124,7 @@ export function Editor() {
             size="sm"
             icon="undo"
             disabled={state.history.length === 0}
-            onClick={() => dispatch({ type: "undoApply" })}
+            onClick={() => void undoApplyReal()}
           >
             Undo
           </Button>
@@ -142,7 +142,7 @@ export function Editor() {
             variant="primary"
             size="sm"
             icon="check"
-            onClick={() => dispatch({ type: "applyPack", useDraft: true })}
+            onClick={() => void applyPackReal(undefined, true)}
           >
             Apply to {enabledTools.length} tools
           </Button>
