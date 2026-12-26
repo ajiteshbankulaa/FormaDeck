@@ -718,6 +718,7 @@ export function createInitialState(): StudioState {
       { id: "ext.git", name: "Git", kind: "vcs", installed: true, running: true, detail: "Active repository" },
       { id: "ext.gh", name: "GitHub CLI", kind: "vcs", installed: true, running: false, detail: "Installed (gh)" },
     ],
+    electronApps: [],
     liveRunningApps: [],
     nativeHydrated: false,
     history: [],

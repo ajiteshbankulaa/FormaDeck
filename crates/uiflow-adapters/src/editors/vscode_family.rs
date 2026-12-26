@@ -145,13 +145,29 @@ impl VSCodeFamilyAdapter {
         self.extensions_dir.join(EXTENSION_FOLDER)
     }
 
+    /// Official Antigravity UI Theme Plugin directory (`<home>/.gemini/config/plugins/formadeck-theme`).
+    /// Derived from `extensions_dir` (`<home>/.antigravity/extensions`) so isolated temp-dir
+    /// tests never touch the user's real home directory.
+    pub fn antigravity_plugin_dir(&self) -> Option<PathBuf> {
+        if self.brand != VSCodeBrand::Antigravity {
+            return None;
+        }
+        let home = self.extensions_dir.parent()?.parent()?;
+        Some(
+            home.join(".gemini")
+                .join("config")
+                .join("plugins")
+                .join("formadeck-theme"),
+        )
+    }
+
     /// Plan the extension files and JSONC settings ops.
     pub fn plan(&self, theme: &ThemeManifest) -> CoreResult<FilePatchSet> {
         theme.validate()?;
         let label = theme_label(theme);
         let extension_dir = self.extension_dir();
 
-        let artifacts = vec![
+        let mut artifacts = vec![
             build_replace_patch(
                 extension_dir.join("package.json"),
                 render_extension_manifest(theme, &label)?,
@@ -163,6 +179,19 @@ impl VSCodeFamilyAdapter {
             )?,
         ];
 
+        // Also generate a real Antigravity UI Theme Plugin so Chat, Home, Sidebar,
+        // and cards re-theme natively alongside the VS Code editor pane.
+        if let Some(plugin_dir) = self.antigravity_plugin_dir() {
+            artifacts.push(build_replace_patch(
+                plugin_dir.join("plugin.json"),
+                render_antigravity_plugin_manifest()?,
+            )?);
+            artifacts.push(build_replace_patch(
+                plugin_dir.join("themes").join("formadeck-active.json"),
+                render_antigravity_theme_plugin(theme)?,
+            )?);
+        }
+
         let ops = build_settings_ops(theme, &label)?;
         let primary = build_config_patch(self.settings_path.clone(), ConfigFormat::Jsonc, ops)?;
         Ok(FilePatchSet::new(
@@ -172,10 +201,13 @@ impl VSCodeFamilyAdapter {
         ))
     }
 
-    /// Remove the generated live theme extension directory and clear FormaDeck's
-    /// live `workbench.colorCustomizations` / theme selection from `settings.json`.
+    /// Remove the generated live theme extension directory (plus Antigravity UI plugin)
+    /// and clear FormaDeck's live `workbench.colorCustomizations` / theme selection.
     pub fn reset_sync(&self) -> CoreResult<()> {
         remove_dir_if_exists(&self.extension_dir())?;
+        if let Some(plugin_dir) = self.antigravity_plugin_dir() {
+            remove_dir_if_exists(&plugin_dir)?;
+        }
         if self.settings_path.is_file() {
             if let Ok(before) = std::fs::read_to_string(&self.settings_path) {
                 let mut ops = vec![PatchOp::RemoveKey {
@@ -517,6 +549,91 @@ pub fn render_color_theme(theme: &ThemeManifest, label: &str) -> CoreResult<Stri
 
 fn css_font_family(family: &str) -> String {
     format!("\"{}\", monospace", family.replace('"', ""))
+}
+
+fn opaque_hex(color: &str) -> CoreResult<String> {
+    let normalized = normalize_color(color)?;
+    Ok(if normalized.len() >= 7 {
+        normalized[..7].to_string()
+    } else {
+        normalized
+    })
+}
+
+/// Render the Antigravity UI theme plugin manifest (`plugin.json`).
+pub fn render_antigravity_plugin_manifest() -> CoreResult<String> {
+    let manifest = json!({
+        "name": "formadeck-theme",
+        "category": "themes",
+        "description": "Live FormaDeck unified theme synced from FormaDeck Studio."
+    });
+    let mut output = serde_json::to_string_pretty(&manifest)?;
+    output.push('\n');
+    Ok(output)
+}
+
+/// Render an Antigravity UI theme JSON (`themes/formadeck-active.json`) with
+/// opaque `#rrggbb` core seeds and syntax overrides matching the active pack.
+pub fn render_antigravity_theme_plugin(theme: &ThemeManifest) -> CoreResult<String> {
+    let tokens = &theme.tokens;
+    let mode = match theme.appearance {
+        AppearanceMode::Light => "light",
+        AppearanceMode::Dark | AppearanceMode::HighContrast => "dark",
+    };
+    let bg = opaque_hex(&tokens.background)?;
+    let surface = opaque_hex(&tokens.surface)?;
+    let elevated = opaque_hex(&tokens.surface_elevated)?;
+    let fg = opaque_hex(&tokens.foreground)?;
+    let muted = opaque_hex(&tokens.muted_foreground)?;
+    let border = opaque_hex(&tokens.border)?;
+    let accent = opaque_hex(&tokens.accent)?;
+    let accent_fg = opaque_hex(&tokens.accent_foreground)?;
+    let info = opaque_hex(&tokens.info)?;
+    let success = opaque_hex(&tokens.success)?;
+    let warning = opaque_hex(&tokens.warning)?;
+    let danger = opaque_hex(&tokens.danger)?;
+    let ansi_str = opaque_hex(&tokens.ansi[2])?;
+    let ansi_num = opaque_hex(&tokens.ansi[3])?;
+    let ansi_fn = opaque_hex(&tokens.ansi[4])?;
+    let ansi_kw = opaque_hex(&tokens.ansi[5])?;
+    let ansi_type = opaque_hex(&tokens.ansi[6])?;
+
+    let payload = json!({
+        "id": "formadeck-active",
+        "label": "FormaDeck Live",
+        "mode": mode,
+        "seeds": {
+            "background": bg,
+            "foreground": fg,
+            "primary": accent,
+            "primaryForeground": accent_fg,
+            "codeForeground": info,
+            "sidebar": surface,
+            "card": elevated,
+            "border": border,
+            "cardBorder": border,
+            "link": info,
+            "success": success,
+            "warning": warning,
+            "error": danger
+        },
+        "syntax": {
+            "comment": muted,
+            "string": ansi_str,
+            "number": ansi_num,
+            "constant": warning,
+            "keyword": ansi_kw,
+            "function": ansi_fn,
+            "className": ansi_type,
+            "operator": accent,
+            "variable": fg,
+            "deleted": danger,
+            "inserted": success
+        }
+    });
+    let mut output = serde_json::to_string_pretty(&payload)?;
+    output.push('\n');
+    Ok(output)
 }
 
 /// Build the focused `workbench.colorCustomizations` object written directly

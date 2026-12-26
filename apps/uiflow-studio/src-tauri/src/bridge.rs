@@ -158,6 +158,7 @@ pub struct EnvironmentSnapshot {
     pub total_count: usize,
     pub tools: Vec<DetectedToolInfo>,
     pub extended_tools: Vec<ExtendedToolInfo>,
+    pub electron_apps: Vec<crate::electron_cdp::ElectronAppInfo>,
     pub packs: Vec<Value>,
     pub recent_tx_ids: Vec<String>,
 }
@@ -1010,10 +1011,23 @@ pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
             }
             "opencode" => {
                 let has_bin = find_binary_on_path(&["opencode"]).is_some();
-                if has_bin {
-                    (true, "CLI installed · theme & plugin ready".to_string())
+                let has_rune = std::env::var_os("APPDATA")
+                    .map(|a| PathBuf::from(a).join("rune-opencode.stable").is_dir())
+                    .unwrap_or(false);
+                let has_oc_json = user_home_dir()
+                    .map(|h| h.join(".config").join("opencode").join("opencode.json").is_file())
+                    .unwrap_or(false);
+                if has_bin || has_rune || has_oc_json {
+                    (
+                        true,
+                        if has_rune {
+                            "Rune / OpenCode Desktop detected · opencode.json & themes synced".to_string()
+                        } else {
+                            "CLI/config detected · theme & plugin ready".to_string()
+                        },
+                    )
                 } else if raw_detected {
-                    (false, "Config folder found, but `opencode` CLI not on PATH".to_string())
+                    (false, "Config folder found, but OpenCode not installed".to_string())
                 } else {
                     (false, "Not installed".to_string())
                 }
@@ -1046,6 +1060,29 @@ pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
             display_name,
             kind,
             detected,
+        });
+    }
+
+    // Append universal native CLI / editor / OS targets (Git, PowerShell, Docker,
+    // lazygit, lazydocker, gh, Starship, Aider, Warp, fzf, JetBrains, Obsidian, Windows OS).
+    let (universal_tools, electron_apps) = tauri::async_runtime::spawn_blocking(|| {
+        (
+            crate::universal::detect_universal_tools(),
+            crate::electron_cdp::detect_electron_apps(),
+        )
+    })
+    .await
+    .map_err(|err| format!("Universal scan failed: {err}"))?;
+
+    for u in universal_tools {
+        tools.push(DetectedToolInfo {
+            id: u.id,
+            display_name: u.display_name,
+            kind: u.kind,
+            detected: u.detected,
+            config_path: u.config_path,
+            capabilities: u.capabilities,
+            status_detail: u.status_detail,
         });
     }
 
@@ -1150,6 +1187,7 @@ pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
         total_count,
         tools,
         extended_tools,
+        electron_apps,
         packs,
         recent_tx_ids,
     })
@@ -1380,7 +1418,9 @@ pub async fn preview_diff(
     result
 }
 
-/// Real transactional apply that actually writes themed configs for selected detected tools.
+/// Real transactional apply that actually writes themed configs for selected detected tools,
+/// updates universal CLI/OS targets (Git, PowerShell, Docker, gh, lazygit, JetBrains, OS sync),
+/// and hot-swaps every CDP-connected Electron desktop app live.
 pub async fn apply_pack(
     pack_spec: String,
     custom_pack: Option<CustomPackInput>,
@@ -1395,15 +1435,70 @@ pub async fn apply_pack(
     let spec = temp_dir
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or(pack_spec);
+        .unwrap_or_else(|| pack_spec.clone());
+    let filter_set = enabled_tool_ids
+        .as_ref()
+        .map(|list| list.iter().cloned().collect::<HashSet<String>>());
     let opts = build_apply_options(false, enabled_tool_ids);
-    let result = app_apply_pack(&env, &spec, &opts)
+
+    // Load the resolved theme manifest so universal & CDP layers get identical tokens.
+    let active_theme = uiflow_app::packs::resolve_pack(&spec, &env.paths, &env.bundled_packs_dir)
+        .ok()
+        .map(|p| p.theme);
+
+    let mut result = app_apply_pack(&env, &spec, &opts)
         .await
         .map_err(|err| format!("Apply failed: {err}"));
+
+    if let (Ok(report), Some(theme)) = (&mut result, active_theme.as_ref()) {
+        let theme_clone = theme.clone();
+        let uni_filter = filter_set.clone();
+        let sync_os = uni_filter
+            .as_ref()
+            .map(|s| s.contains("uni.windows-os"))
+            .unwrap_or(true);
+        if let Ok((uni_summary, cdp_updated)) = tauri::async_runtime::spawn_blocking(move || {
+            let uni = crate::universal::apply_universal_targets(
+                &theme_clone,
+                uni_filter.as_ref(),
+                sync_os,
+            );
+            let cdp = crate::electron_cdp::inject_all_connected(&theme_clone);
+            (uni, cdp)
+        })
+        .await
+        {
+            report.files_written.extend(uni_summary.files_written);
+            report.files_written.extend(cdp_updated);
+            if !report.files_written.is_empty() {
+                report.changed = true;
+            }
+        }
+    }
+
     if let Some(dir) = temp_dir {
         let _ = fs::remove_dir_all(dir);
     }
     result
+}
+
+/// Launch an installed Electron desktop app with loopback CDP enabled and inject the active pack.
+pub fn launch_themed_app(app_id: String) -> Result<String, String> {
+    let env = runtime_env()?;
+    let active_id = uiflow_app::state::read_active_pack(&env.paths)
+        .ok()
+        .flatten()
+        .map(|a| a.pack_id)
+        .unwrap_or_else(|| "cyberdeck-kuro".to_string());
+    let loaded = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
+    let theme = loaded
+        .iter()
+        .find(|p| p.id == active_id)
+        .or_else(|| loaded.first())
+        .ok_or_else(|| "No theme pack available to inject.".to_string())?
+        .theme
+        .clone();
+    crate::electron_cdp::launch_electron_app_themed(&app_id, &theme)
 }
 
 /// Real rollback of the newest (or given) apply transaction.

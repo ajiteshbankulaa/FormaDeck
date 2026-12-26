@@ -1,3 +1,4 @@
+import { launchThemedApp, resetElectronTheme } from "../lib/daemon";
 import { cn } from "../lib/format";
 import { AESTHETIC_OPTIONS, NAV_LAYOUT_OPTIONS } from "../lib/packs";
 import { useStudio } from "../state/StudioContext";
@@ -168,6 +169,65 @@ export function SettingsModal() {
               </div>
             ) : null}
           </section>
+
+          {/* Electron Desktop Apps (Live CSS Injection via local CDP) */}
+          {state.electronApps.some((a) => a.installed) ? (
+            <section className="space-y-2.5">
+              <Eyebrow>Desktop Apps · Live CSS Injection</Eyebrow>
+              <div className="panel-inset divide-y divide-line-soft px-3 py-1">
+                {state.electronApps
+                  .filter((a) => a.installed)
+                  .map((app) => (
+                    <div key={app.id} className="flex items-center justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-fg">{app.name}</span>
+                          <Badge tone={app.cdpConnected ? "ok" : "neutral"} mono>
+                            {app.cdpConnected ? "live CDP" : `port ${app.port}`}
+                          </Badge>
+                        </div>
+                        <div className="truncate font-mono text-[9.5px] text-faint">
+                          Injects semantic CSS variables without modifying app binaries
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant={app.cdpConnected ? "secondary" : "primary"}
+                          onClick={() => {
+                            void (async () => {
+                              const res = await launchThemedApp(app.id);
+                              dispatch({
+                                type: "pushToast",
+                                tone: res.ok ? "ok" : "danger",
+                                text: res.ok ? res.message : res.error,
+                              });
+                              await refreshEnvironment();
+                            })();
+                          }}
+                        >
+                          {app.cdpConnected ? "Re-inject" : "Launch Themed"}
+                        </Button>
+                        {app.cdpConnected ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              void (async () => {
+                                await resetElectronTheme(app.port);
+                                await refreshEnvironment();
+                              })();
+                            }}
+                          >
+                            Reset
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </section>
+          ) : null}
 
           {/* Extended Dev Tools (Docker, Git, gh, lazygit) */}
           <section className="space-y-2.5">

@@ -493,3 +493,27 @@ async fn editor_trait_apply_theme_matches_primary_plan() {
     write_file(&nvim_init, "{}\n");
     assert!(nvim_adapter.detect().await.expect("detect"));
 }
+
+#[test]
+fn antigravity_generates_and_resets_native_ui_theme_plugin() {
+    let tmp = TempDir::new("antigravity_plugin");
+    let home = tmp.join(&["home"]);
+    let settings = tmp.join(&["home", "AppData", "Roaming", "Antigravity", "User", "settings.json"]);
+    let extensions = home.join(".antigravity").join("extensions");
+    write_file(&settings, "{}\n");
+
+    let adapter = VSCodeFamilyAdapter::new(VSCodeBrand::Antigravity, &settings, &extensions);
+    let theme = sample_theme();
+    let patch_set = adapter.plan(&theme).expect("plan");
+    apply_file_patch_set(&patch_set).expect("apply");
+
+    let plugin_dir = adapter.antigravity_plugin_dir().expect("plugin dir");
+    let manifest_raw = read_file(&plugin_dir.join("plugin.json"));
+    let theme_raw = read_file(&plugin_dir.join("themes").join("formadeck-active.json"));
+    assert!(manifest_raw.contains("\"category\": \"themes\""));
+    assert!(theme_raw.contains("\"label\": \"FormaDeck Live\""));
+    assert!(theme_raw.contains("\"background\":"));
+
+    adapter.reset_sync().expect("reset");
+    assert!(!plugin_dir.exists());
+}

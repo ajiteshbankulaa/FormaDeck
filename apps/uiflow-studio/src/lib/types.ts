@@ -115,13 +115,22 @@ export interface ThemePack {
 export interface SyncedTool {
   id: string;
   name: string;
-  kind: "terminal" | "editor" | "agent";
+  kind: "terminal" | "editor" | "agent" | "cli" | "os";
   configPath: string;
   capabilities?: string;
   statusDetail?: string;
   detected: boolean;
   enabled: boolean;
   appliedPackId: string | null;
+}
+
+export interface ElectronAppInfo {
+  id: string;
+  name: string;
+  port: number;
+  installed: boolean;
+  exePath: string;
+  cdpConnected: boolean;
 }
 
 export interface ExtendedTool {
@@ -247,6 +256,7 @@ export interface StudioState {
   codeFormat: CodeFormat;
   tools: SyncedTool[];
   extendedTools: ExtendedTool[];
+  electronApps: ElectronAppInfo[];
   liveRunningApps: string[];
   nativeHydrated: boolean;
   history: AppliedHistoryEntry[];
@@ -287,6 +297,7 @@ export type StudioAction =
       type: "hydrateEnvironment";
       tools: SyncedTool[];
       extendedTools: ExtendedTool[];
+      electronApps?: ElectronAppInfo[];
       activePackId: string | null;
       recentTxIds: string[];
       bundledPacks?: ThemePack[];

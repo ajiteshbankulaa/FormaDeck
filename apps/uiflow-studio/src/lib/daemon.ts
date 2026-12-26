@@ -110,6 +110,15 @@ export interface NativeExtendedTool {
   detail: string;
 }
 
+export interface NativeElectronAppInfo {
+  id: string;
+  name: string;
+  port: number;
+  installed: boolean;
+  exePath: string;
+  cdpConnected: boolean;
+}
+
 export interface EnvironmentSnapshot {
   uiflowHome: string;
   bundledPacksDir: string;
@@ -118,6 +127,7 @@ export interface EnvironmentSnapshot {
   totalCount: number;
   tools: NativeDetectedTool[];
   extendedTools: NativeExtendedTool[];
+  electronApps: NativeElectronAppInfo[];
   packs: Array<Record<string, unknown>>;
   recentTxIds: string[];
 }
@@ -426,5 +436,33 @@ export async function focusAppWindow(appName: string): Promise<ResolveResult> {
     return { ok: true };
   } catch (error) {
     return { ok: false, error: toErrorMessage(error, "Could not focus app.") };
+  }
+}
+
+export async function launchThemedApp(
+  appId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to launch themed Electron apps." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const message = await invoke<string>("uiflow_launch_themed_app", { appId });
+    return { ok: true, message };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Launch failed.") };
+  }
+}
+
+export async function resetElectronTheme(port: number): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_reset_electron_theme", { port });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Reset failed.") };
   }
 }

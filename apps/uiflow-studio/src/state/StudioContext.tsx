@@ -65,7 +65,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       id: t.id,
       name: t.displayName,
       kind:
-        t.kind === "terminal" || t.kind === "editor" || t.kind === "agent"
+        t.kind === "terminal" ||
+        t.kind === "editor" ||
+        t.kind === "agent" ||
+        t.kind === "cli" ||
+        t.kind === "os"
           ? t.kind
           : "agent",
       configPath: t.configPath,
@@ -79,6 +83,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       type: "hydrateEnvironment",
       tools,
       extendedTools: env.extendedTools,
+      electronApps: env.electronApps,
       activePackId: env.activePackId,
       recentTxIds: env.recentTxIds,
     });

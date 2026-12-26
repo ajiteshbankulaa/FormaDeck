@@ -7,7 +7,9 @@
 
 mod bridge;
 mod daemon;
+mod electron_cdp;
 mod overlays;
+mod universal;
 
 use serde_json::Value;
 use tauri::Manager;
@@ -71,7 +73,24 @@ async fn uiflow_undo_apply(tx_id: Option<String>) -> Result<UndoReport, String> 
 
 #[tauri::command]
 async fn uiflow_reset_tool(tool_id: String) -> Result<(), String> {
+    if tool_id.starts_with("uni.") {
+        return crate::universal::reset_universal_target(&tool_id);
+    }
     bridge::reset_tool(tool_id).await
+}
+
+#[tauri::command]
+async fn uiflow_launch_themed_app(app_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::launch_themed_app(app_id))
+        .await
+        .map_err(|err| format!("Launch task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_reset_electron_theme(port: u16) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::electron_cdp::reset_cdp_port(port))
+        .await
+        .map_err(|err| format!("Reset Electron theme task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -162,6 +181,8 @@ pub fn run() {
             uiflow_apply_pack,
             uiflow_undo_apply,
             uiflow_reset_tool,
+            uiflow_launch_themed_app,
+            uiflow_reset_electron_theme,
             uiflow_live_activity,
             uiflow_run_quick_command,
             uiflow_docker_action,

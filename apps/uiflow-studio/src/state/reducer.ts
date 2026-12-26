@@ -261,6 +261,7 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         packs,
         tools: action.tools,
         extendedTools: action.extendedTools,
+        electronApps: action.electronApps ?? state.electronApps,
         activePackId: activeId,
         nativeHydrated: true,
         history: nextHistory,

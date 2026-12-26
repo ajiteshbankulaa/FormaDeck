@@ -47,6 +47,10 @@ impl OpenCodeAdapter {
         Ok(self.opencode_dir()?.join("cli.json"))
     }
 
+    pub fn opencode_json_path(&self) -> CoreResult<PathBuf> {
+        Ok(self.opencode_dir()?.join("opencode.json"))
+    }
+
     pub fn plugin_path(&self) -> CoreResult<PathBuf> {
         Ok(self
             .opencode_dir()?
@@ -96,6 +100,21 @@ impl OpenCodeAdapter {
             &plugin,
             false,
         )?;
+
+        // Also update opencode.json when present (used by OpenCode v2 / Rune Desktop).
+        let opencode_json = self.opencode_json_path()?;
+        if opencode_json.is_file() {
+            if let Some(oc_before) = read_optional_text(&opencode_json)? {
+                if let Ok(oc_after) = patch_opencode_config(&oc_before, theme, ADAPTER_ID) {
+                    plan.apply_text_file(
+                        &opencode_json,
+                        &tilde(".config/opencode/opencode.json"),
+                        &oc_after,
+                        false,
+                    )?;
+                }
+            }
+        }
         Ok(plan.finish())
     }
 
@@ -106,6 +125,18 @@ impl OpenCodeAdapter {
                 if let Some(after) = reset_opencode_config(&before, ADAPTER_ID)? {
                     if after != before {
                         write_bytes_atomic(&config_path, after.as_bytes(), false)?;
+                    }
+                }
+            }
+        }
+        let opencode_json = self.opencode_json_path()?;
+        if opencode_json.is_file() {
+            if let Some(before) = read_optional_text(&opencode_json)? {
+                if !before.trim().is_empty() {
+                    if let Some(after) = reset_opencode_config(&before, ADAPTER_ID)? {
+                        if after != before {
+                            write_bytes_atomic(&opencode_json, after.as_bytes(), false)?;
+                        }
                     }
                 }
             }
