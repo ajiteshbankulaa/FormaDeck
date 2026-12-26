@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchDaemonSnapshot, resolveEscalationViaDaemon } from "./daemon";
+import { applyPackNative, fetchDaemonSnapshot, resolveEscalationViaDaemon } from "./daemon";
+import { INITIAL_PACKS } from "./packs";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -79,5 +80,39 @@ describe("tauri daemon bridge adapter", () => {
       approved: false,
       note: null,
     });
+  });
+
+  it("serializes customPack with camelCase fields expected by Tauri", async () => {
+    const sample = INITIAL_PACKS[0]!;
+    invokeMock.mockResolvedValueOnce({
+      pack_id: sample.id,
+      pack_name: sample.name,
+      dry_run: false,
+      tx_id: "tx-1",
+      changed: true,
+      files_written: [],
+      files_removed: [],
+      targets: [],
+    });
+
+    const result = await applyPackNative(sample.id, sample, ["editor.antigravity"]);
+    expect(result.ok).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("uiflow_apply_pack", {
+      packId: sample.id,
+      customPack: expect.objectContaining({
+        id: sample.id,
+        name: sample.name,
+        fontFamily: sample.typography.fontFamily,
+        fontSize: sample.typography.fontSize,
+        lineHeight: sample.typography.lineHeight,
+        density: sample.ergonomics.density,
+        tabWidth: sample.ergonomics.tabWidth,
+        terminalPadding: sample.ergonomics.terminalPadding,
+      }),
+      enabledToolIds: ["editor.antigravity"],
+    });
+    const sent = invokeMock.mock.calls[0]?.[1] as { customPack: Record<string, unknown> };
+    expect(sent.customPack).not.toHaveProperty("font_family");
+    expect(sent.customPack).not.toHaveProperty("tab_width");
   });
 });

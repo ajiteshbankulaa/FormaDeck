@@ -188,12 +188,12 @@ function toCustomPackInput(pack: ThemePack) {
     secondary: pack.tokens.secondary,
     text: pack.tokens.text,
     muted: pack.tokens.muted,
-    font_family: pack.typography.fontFamily,
-    font_size: pack.typography.fontSize,
-    line_height: pack.typography.lineHeight,
+    fontFamily: pack.typography.fontFamily,
+    fontSize: pack.typography.fontSize,
+    lineHeight: pack.typography.lineHeight,
     density: pack.ergonomics.density,
-    tab_width: pack.ergonomics.tabWidth,
-    terminal_padding: pack.ergonomics.terminalPadding,
+    tabWidth: pack.ergonomics.tabWidth,
+    terminalPadding: pack.ergonomics.terminalPadding,
   };
 }
 
