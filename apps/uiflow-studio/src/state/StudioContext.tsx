@@ -19,7 +19,9 @@ import {
   syncDesktopOverlays,
   undoApplyNative,
 } from "../lib/daemon";
+import { IconPackProvider } from "../components/icons";
 import { createInitialState } from "../lib/packs";
+import { applyStudioSkinToDocument } from "../lib/skinEngine";
 import type { StudioAction, StudioState, SyncedTool } from "../lib/types";
 import { studioReducer } from "./reducer";
 
@@ -47,6 +49,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       // ignore storage errors
     }
   }, [state.aesthetic]);
+
+  const activeSkinPack = useMemo(() => {
+    if (state.previewSkinPackId) {
+      return state.packs.find((p) => p.id === state.previewSkinPackId) ?? null;
+    }
+    if (state.linkStudioSkin) {
+      return state.packs.find((p) => p.id === state.activePackId) ?? null;
+    }
+    return null;
+  }, [state.previewSkinPackId, state.linkStudioSkin, state.activePackId, state.packs]);
+
+  useEffect(() => {
+    applyStudioSkinToDocument(activeSkinPack);
+  }, [activeSkinPack]);
 
   useEffect(() => {
     document.documentElement.dataset.nav = state.navLayout;
@@ -302,7 +318,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
+  return (
+    <StudioContext.Provider value={value}>
+      <IconPackProvider value={activeSkinPack?.skin?.iconPack ?? "default"}>
+        {children}
+      </IconPackProvider>
+    </StudioContext.Provider>
+  );
 }
 
 export function useStudio(): StudioContextValue {

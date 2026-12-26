@@ -9,6 +9,10 @@ import { useStudio } from "../state/StudioContext";
 const CATEGORIES: Array<{ id: PackCategory; label: string }> = [
   { id: "all", label: "All" },
   { id: "featured", label: "Featured" },
+  { id: "games", label: "Games" },
+  { id: "anime", label: "Anime" },
+  { id: "film-tv", label: "Film & TV" },
+  { id: "art-style", label: "Art Styles" },
   { id: "dark", label: "Dark" },
   { id: "light", label: "Light" },
   { id: "minimal", label: "Minimal" },
@@ -40,6 +44,7 @@ export function Marketplace() {
     state.packs.find((p) => p.id === state.selectedPackId) ?? state.packs[0]!;
   const featuredPack = state.packs[0]!;
   const isSelectedActive = selectedPack.id === state.activePackId;
+  const isPreviewingSelected = state.previewSkinPackId === selectedPack.id;
 
   return (
     <div
@@ -115,8 +120,8 @@ export function Marketplace() {
               <div className="flex h-2 w-48 overflow-hidden rounded-full border border-black/15">
                 {Object.values(featuredPack.tokens)
                   .slice(0, 5)
-                  .map((hex) => (
-                    <span key={hex} className="flex-1" style={{ background: hex }} />
+                  .map((hex, idx) => (
+                    <span key={`${idx}-${hex}`} className="flex-1" style={{ background: hex }} />
                   ))}
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -201,9 +206,9 @@ export function Marketplace() {
                     <div className="flex h-[5px] w-full overflow-hidden rounded-full">
                       {Object.values(pack.tokens)
                         .slice(0, 5)
-                        .map((hex) => (
+                        .map((hex, idx) => (
                           <span
-                            key={hex}
+                            key={`${idx}-${hex}`}
                             className="flex-1"
                             style={{ background: hex }}
                           />
@@ -221,6 +226,11 @@ export function Marketplace() {
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok"
                             title="Active pack"
                           />
+                        ) : null}
+                        {pack.skin?.label ? (
+                          <span className="hidden shrink-0 rounded-full border border-line bg-ink-900 px-1.5 py-0.5 text-[9.5px] font-medium text-muted sm:inline">
+                            {pack.skin.label}
+                          </span>
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5 text-faint">
@@ -251,7 +261,12 @@ export function Marketplace() {
                 {selectedPack.tagline}
               </p>
             </div>
-            {isSelectedActive ? <Badge tone="ok">Active</Badge> : null}
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              {isSelectedActive ? <Badge tone="ok">Active</Badge> : null}
+              {selectedPack.skin?.label ? (
+                <Badge tone="accent">{selectedPack.skin.label}</Badge>
+              ) : null}
+            </div>
           </div>
 
           <PackArtwork pack={selectedPack} />
@@ -313,6 +328,22 @@ export function Marketplace() {
                 ? `Re-apply to ${enabledDetected.length} tools`
                 : `Apply Pack (${enabledDetected.length} tools)`}
             </Button>
+            {selectedPack.skin ? (
+              <Button
+                variant={isPreviewingSelected ? "danger" : "secondary"}
+                size="xs"
+                className="w-full"
+                icon={isPreviewingSelected ? "eyeOff" : "eye"}
+                onClick={() =>
+                  dispatch({
+                    type: "setPreviewSkin",
+                    packId: isPreviewingSelected ? null : selectedPack.id,
+                  })
+                }
+              >
+                {isPreviewingSelected ? "Exit Skin Preview" : "Preview Skin Live"}
+              </Button>
+            ) : null}
             <div className="grid grid-cols-2 gap-2">
               <Button
                 variant="secondary"

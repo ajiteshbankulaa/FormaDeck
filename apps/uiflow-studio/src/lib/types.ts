@@ -16,7 +16,38 @@ export type PackCategory =
   | "minimal"
   | "cozy"
   | "retro"
-  | "companion";
+  | "companion"
+  | "games"
+  | "anime"
+  | "film-tv"
+  | "art-style";
+
+export type IconPackId =
+  | "default"
+  | "pixel-8bit"
+  | "cyber-hud"
+  | "magi-tech"
+  | "comic-zine"
+  | "botanical"
+  | "hardware-synth";
+
+export interface StudioSkinConfig {
+  label?: string;
+  appearance?: "dark" | "light";
+  clipStyle?: "none" | "chamfer-sm" | "chamfer-md" | "pixel" | "skew";
+  texture?: "none" | "scanlines" | "halftone" | "hex-grid" | "paper-grain" | "dots" | "topo";
+  shadowStyle?: "soft" | "hard-offset" | "cmyk-offset" | "glow" | "none";
+  easing?: "smooth" | "stepped" | "snappy" | "linear";
+  hoverFx?: "none" | "lift" | "glitch" | "tilt" | "snap";
+  borderWidth?: string;
+  radiusPanel?: string;
+  radiusButton?: string;
+  hazardBars?: boolean;
+  iconPack?: IconPackId;
+  activeIndicator?: "bar" | "heart" | "bracket" | "diamond" | "dot";
+  fontUi?: string;
+  fontMono?: string;
+}
 
 export type Density = "compact" | "balanced" | "relaxed";
 
@@ -110,6 +141,7 @@ export interface ThemePack {
   avatarId?: string;
   wallpaperName?: string;
   shaderName?: string;
+  skin?: StudioSkinConfig;
 }
 
 export interface SyncedTool {
@@ -244,6 +276,8 @@ export interface AppliedHistoryEntry {
 export interface StudioState {
   view: ViewId;
   aesthetic: AestheticId;
+  linkStudioSkin: boolean;
+  previewSkinPackId: string | null;
   navLayout: NavLayout;
   settingsOpen: boolean;
   diffOpen: boolean;
@@ -274,6 +308,8 @@ export interface StudioState {
 export type StudioAction =
   | { type: "setView"; view: ViewId }
   | { type: "setAesthetic"; aesthetic: AestheticId }
+  | { type: "setLinkStudioSkin"; enabled: boolean }
+  | { type: "setPreviewSkin"; packId: string | null }
   | { type: "setNavLayout"; navLayout: NavLayout }
   | { type: "setSettingsOpen"; open: boolean }
   | { type: "setDiffOpen"; open: boolean; packId?: string | null }

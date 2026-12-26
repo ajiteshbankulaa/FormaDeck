@@ -13,17 +13,29 @@ use tauri::{
 
 pub const PET_LABEL: &str = "companion-pet";
 pub const DRAWER_LABEL: &str = "edge-drawer";
+pub const POPOUT_LABEL: &str = "orchestrator-popout";
 
 /// Managed state storing the latest overlay payload so newly mounted WebView2
 /// overlay windows hydrate immediately without missing an early broadcast event.
 #[derive(Default)]
 pub struct OverlayStateStore {
     state: Mutex<Option<OverlaySyncPayload>>,
+    drawer_expanded: Mutex<bool>,
 }
 
 impl OverlayStateStore {
     pub fn get(&self) -> Option<OverlaySyncPayload> {
         self.state.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn is_drawer_expanded(&self) -> bool {
+        self.drawer_expanded.lock().map(|g| *g).unwrap_or(false)
+    }
+
+    pub fn set_drawer_expanded(&self, expanded: bool) {
+        if let Ok(mut g) = self.drawer_expanded.lock() {
+            *g = expanded;
+        }
     }
 }
 
@@ -258,6 +270,7 @@ pub fn set_edge_drawer_expanded(
     store: &OverlayStateStore,
     expanded: bool,
 ) -> Result<(), String> {
+    store.set_drawer_expanded(expanded);
     let Some(win) = app.get_webview_window(DRAWER_LABEL) else {
         return Ok(());
     };
@@ -280,6 +293,68 @@ pub fn set_edge_drawer_expanded(
         .map_err(|err| format!("Failed resizing edge drawer: {err}"))?;
     if let Some(pos) = edge_drawer_position(app, width, DRAWER_HEIGHT) {
         let _ = win.set_position(pos);
+    }
+    Ok(())
+}
+
+/// Toggle the right-edge orchestrator drawer open or closed (e.g. from the companion pet).
+pub fn toggle_edge_drawer(app: &AppHandle, store: &OverlayStateStore) -> Result<bool, String> {
+    let win = ensure_drawer_window(app)?;
+    let _ = win.show();
+    let next = !store.is_drawer_expanded();
+    set_edge_drawer_expanded(app, store, next)?;
+    let _ = app.emit(
+        "formadeck:drawer-toggle",
+        serde_json::json!({ "expanded": next }),
+    );
+    Ok(next)
+}
+
+/// Open or focus the floating native pop-out orchestrator window on the requested tab.
+pub fn open_popout_window(app: &AppHandle, tab: Option<String>) -> Result<(), String> {
+    let target_tab = tab.unwrap_or_else(|| "agents".to_string());
+    if let Some(win) = app.get_webview_window(POPOUT_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit("formadeck:popout-tab", &target_tab);
+        return Ok(());
+    }
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        POPOUT_LABEL,
+        WebviewUrl::App("index.html#overlay-popout".into()),
+    )
+    .title("FormaDeck Orchestrator")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .resizable(true)
+    .inner_size(480.0, 640.0)
+    .min_inner_size(380.0, 440.0);
+
+    if let Some(monitor) = app.primary_monitor().ok().flatten() {
+        let scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        let win_w = (480.0 * scale).round() as i32;
+        let win_h = (640.0 * scale).round() as i32;
+        let x = wa.position.x + (wa.size.width as i32 - win_w) / 2;
+        let y = wa.position.y + (wa.size.height as i32 - win_h) / 2;
+        builder = builder.position(x as f64 / scale, y as f64 / scale);
+    }
+
+    builder
+        .build()
+        .map_err(|err| format!("Failed creating orchestrator pop-out window: {err}"))?;
+    let _ = app.emit("formadeck:popout-tab", &target_tab);
+    Ok(())
+}
+
+/// Toggle always-on-top pinning on the floating pop-out orchestrator window.
+pub fn set_popout_always_on_top(app: &AppHandle, pinned: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(POPOUT_LABEL) {
+        win.set_always_on_top(pinned)
+            .map_err(|err| format!("Failed updating pop-out pin state: {err}"))?;
     }
     Ok(())
 }

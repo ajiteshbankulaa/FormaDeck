@@ -147,12 +147,39 @@ function ToastStack() {
   );
 }
 
+/** Crisp 8-bit red pixel heart for explicit pixel-RPG skins (e.g., Underground 8-Bit). */
+function PixelHeart({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 13 12"
+      aria-hidden="true"
+      shapeRendering="crispEdges"
+      className="shrink-0"
+    >
+      <rect x="2" y="0" width="3" height="2" fill="#ff0000" />
+      <rect x="8" y="0" width="3" height="2" fill="#ff0000" />
+      <rect x="0" y="2" width="13" height="4" fill="#ff0000" />
+      <rect x="2" y="6" width="9" height="2" fill="#ff0000" />
+      <rect x="4" y="8" width="5" height="2" fill="#ff0000" />
+      <rect x="5" y="10" width="3" height="2" fill="#ff0000" />
+    </svg>
+  );
+}
+
 function Shell() {
   const { state, dispatch } = useStudio();
   const activeIndex = NAV.findIndex((item) => item.id === state.view);
   const inTauri = isTauriRuntime();
   const detectedCount = state.tools.filter((t) => t.detected).length;
   const anyOverlayOn = state.companion.characterEnabled || state.companion.edgeDrawerEnabled;
+  const activeSkinPack = state.previewSkinPackId
+    ? state.packs.find((p) => p.id === state.previewSkinPackId)
+    : state.linkStudioSkin
+      ? state.packs.find((p) => p.id === state.activePackId)
+      : undefined;
+  const useHeartIndicator = activeSkinPack?.skin?.activeIndicator === "heart";
 
   const cycleAesthetic = () => {
     const idx = AESTHETIC_ORDER.indexOf(state.aesthetic);
@@ -228,10 +255,14 @@ function Shell() {
                           : "text-muted hover:bg-ink-800/50 hover:text-fg",
                       )}
                     >
-                      <Icon
-                        name={item.icon}
-                        className={cn("h-3.5 w-3.5", active ? "text-accent" : "text-faint")}
-                      />
+                      {useHeartIndicator && active ? (
+                        <PixelHeart size={12} />
+                      ) : (
+                        <Icon
+                          name={item.icon}
+                          className={cn("h-3.5 w-3.5", active ? "text-accent" : "text-faint")}
+                        />
+                      )}
                       <span>{item.label}</span>
                     </button>
                   );
@@ -298,7 +329,13 @@ function Shell() {
                     )}
                   >
                     {active ? (
-                      <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent" />
+                      useHeartIndicator ? (
+                        <span className="absolute left-1.5 top-1/2 -translate-y-1/2">
+                          <PixelHeart size={11} />
+                        </span>
+                      ) : (
+                        <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent" />
+                      )
                     ) : null}
                     <Icon
                       name={item.icon}
@@ -396,10 +433,14 @@ function Shell() {
                         : "text-muted hover:bg-ink-800/50 hover:text-fg",
                     )}
                   >
-                    <Icon
-                      name={item.icon}
-                      className={cn("h-4 w-4 shrink-0", active ? "text-accent" : "text-faint")}
-                    />
+                    {useHeartIndicator && active ? (
+                      <PixelHeart size={12} />
+                    ) : (
+                      <Icon
+                        name={item.icon}
+                        className={cn("h-4 w-4 shrink-0", active ? "text-accent" : "text-faint")}
+                      />
+                    )}
                     <span>{item.label}</span>
                   </button>
                 );

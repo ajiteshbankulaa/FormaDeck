@@ -222,11 +222,65 @@ pub struct QuickCommandResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListeningPortInfo {
+    pub port: u16,
+    pub pid: u32,
+    pub process_name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorktreeInfo {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+    pub is_main: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileChange {
+    pub path: String,
+    pub status: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitInfo {
+    pub hash: String,
+    pub message: String,
+    pub relative_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDetailsSnapshot {
+    pub root: String,
+    pub branch: String,
+    pub worktrees: Vec<GitWorktreeInfo>,
+    pub files: Vec<GitFileChange>,
+    pub recent_commits: Vec<GitCommitInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTranscriptEntry {
+    pub role: String,
+    pub text: String,
+    pub time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveActivitySnapshot {
     pub running_apps: Vec<String>,
     pub terminal_tasks: Vec<LiveTerminalTask>,
     pub agent_sessions: Vec<LiveAgentSession>,
     pub docker_containers: Vec<DockerContainerInfo>,
+    pub listening_ports: Vec<ListeningPortInfo>,
     pub git: Option<GitRepoInfo>,
     pub recent_events: Vec<LiveHookEvent>,
     pub pending_escalations: Vec<Value>,
@@ -709,6 +763,16 @@ pub fn run_quick_command(
             c.args(["-p", trimmed]);
             c
         }
+        "claude" => {
+            let mut c = silent_command("claude");
+            c.args(["-p", trimmed]);
+            c
+        }
+        "opencode" => {
+            let mut c = silent_command("opencode");
+            c.args(["run", trimmed]);
+            c
+        }
         _ => {
             #[cfg(windows)]
             {
@@ -732,7 +796,7 @@ pub fn run_quick_command(
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("Failed launching {mode} command: {err}"))?;
-    let timeout = Duration::from_secs(20);
+    let timeout = Duration::from_secs(30);
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -847,12 +911,722 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
     }
 }
 
-fn query_git_status() -> Option<GitRepoInfo> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn default_repo_root() -> Option<PathBuf> {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .canonicalize()
+        .map(strip_windows_verbatim)
         .ok()
-        .or_else(|| std::env::current_dir().ok())?;
+        .or_else(|| std::env::current_dir().ok().map(strip_windows_verbatim))
+}
+
+fn resolve_repo_root(repo_root: Option<String>) -> Result<PathBuf, String> {
+    let candidate = repo_root
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(default_repo_root)
+        .ok_or_else(|| "Could not determine repository root.".to_string())?;
+    let clean = strip_windows_verbatim(candidate.canonicalize().unwrap_or(candidate));
+    if !clean.is_dir() {
+        return Err(format!("Repository directory does not exist: {}", clean.display()));
+    }
+    let out = silent_command("git")
+        .args(["-C", &clean.to_string_lossy(), "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|err| format!("Failed running git: {err}"))?;
+    if !out.status.success() {
+        return Err(format!("Not a git repository: {}", clean.display()));
+    }
+    let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(strip_windows_verbatim(PathBuf::from(top)))
+}
+
+fn is_dev_port(port: u16) -> bool {
+    matches!(
+        port,
+        1420 | 5432 | 6379 | 27017 | 3000..=3999 | 4000..=4999 | 5000..=5999 | 8000..=8999 | 9000..=9999
+    )
+}
+
+fn query_listening_dev_ports() -> Vec<ListeningPortInfo> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+$skip = @('system','idle','svchost','lsass','services','wininit','spoolsv','searchhost','smss','csrss')
+$procs = @{}
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procs[$_.Id] = $_.ProcessName }
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+  Where-Object { $_.LocalPort -ge 1024 -and $_.LocalPort -le 65535 } |
+  ForEach-Object {
+    $pname = if ($procs.ContainsKey([int]$_.OwningProcess)) { $procs[[int]$_.OwningProcess] } else { 'unknown' }
+    if ($skip -notcontains $pname.ToLower()) {
+      [PSCustomObject]@{ port = [int]$_.LocalPort; pid = [int]$_.OwningProcess; processName = $pname }
+    }
+  } | ConvertTo-Json -Compress
+"#;
+        let Ok(out) = silent_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let parsed: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
+        let items = match parsed {
+            Value::Array(arr) => arr,
+            obj @ Value::Object(_) => vec![obj],
+            _ => Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        let mut ports: Vec<ListeningPortInfo> = items
+            .into_iter()
+            .filter_map(|v| {
+                let port = v.get("port")?.as_u64()? as u16;
+                let pid = v.get("pid")?.as_u64()? as u32;
+                let process_name = v.get("processName")?.as_str()?.trim().to_string();
+                if !seen.insert((port, pid)) {
+                    return None;
+                }
+                Some(ListeningPortInfo {
+                    port,
+                    pid,
+                    process_name,
+                    url: format!("http://127.0.0.1:{port}"),
+                })
+            })
+            .collect();
+        ports.sort_by_key(|p| (!is_dev_port(p.port), p.port, p.pid));
+        ports.truncate(12);
+        ports
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Safely terminate a local dev process (blocks critical system PIDs and self).
+pub fn kill_process(pid: u32) -> Result<String, String> {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return Err(format!("Refusing to terminate protected PID {pid}."));
+    }
+    #[cfg(windows)]
+    {
+        let out = silent_command("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output()
+            .map_err(|err| format!("Failed running taskkill: {err}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                format!("Could not stop PID {pid}")
+            } else {
+                err
+            });
+        }
+        Ok(format!("Stopped PID {pid}."))
+    }
+    #[cfg(not(windows))]
+    {
+        let out = silent_command("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output()
+            .map_err(|err| format!("Failed running kill: {err}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                format!("Could not stop PID {pid}")
+            } else {
+                err
+            });
+        }
+        Ok(format!("Stopped PID {pid}."))
+    }
+}
+
+/// Open a validated localhost URL in the user's default browser.
+pub fn open_local_url(url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:")) {
+        return Err("Only localhost HTTP URLs (127.0.0.1 or localhost) may be opened.".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(c, '&' | '|' | ';' | '"' | '\'' | '`' | '$' | '<' | '>')
+    }) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        silent_command("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|err| format!("Failed opening browser: {err}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        silent_command("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| format!("Failed opening browser: {err}"))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        silent_command("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| format!("Failed opening browser: {err}"))?;
+    }
+    Ok(format!("Opened {trimmed}."))
+}
+
+fn parse_worktrees_porcelain(raw: &str) -> Vec<GitWorktreeInfo> {
+    let mut out = Vec::new();
+    let mut path = String::new();
+    let mut head = String::new();
+    let mut branch = String::new();
+    let flush = |out: &mut Vec<GitWorktreeInfo>,
+                 path: &mut String,
+                 head: &mut String,
+                 branch: &mut String| {
+        if !path.is_empty() {
+            let is_main = out.is_empty();
+            let short_head: String = head.chars().take(7).collect();
+            let clean_branch = branch
+                .strip_prefix("refs/heads/")
+                .unwrap_or(branch.as_str())
+                .to_string();
+            out.push(GitWorktreeInfo {
+                path: strip_windows_verbatim(PathBuf::from(path.as_str()))
+                    .display()
+                    .to_string(),
+                branch: if clean_branch.is_empty() {
+                    if short_head.is_empty() {
+                        "detached".to_string()
+                    } else {
+                        short_head.clone()
+                    }
+                } else {
+                    clean_branch
+                },
+                head: short_head,
+                is_main,
+            });
+            path.clear();
+            head.clear();
+            branch.clear();
+        }
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(&mut out, &mut path, &mut head, &mut branch);
+        } else if let Some(rest) = trimmed.strip_prefix("worktree ") {
+            path = rest.trim().to_string();
+        } else if let Some(rest) = trimmed.strip_prefix("HEAD ") {
+            head = rest.trim().to_string();
+        } else if let Some(rest) = trimmed.strip_prefix("branch ") {
+            branch = rest.trim().to_string();
+        }
+    }
+    flush(&mut out, &mut path, &mut head, &mut branch);
+    out
+}
+
+fn add_numstat_counts(map: &mut std::collections::HashMap<String, (u32, u32)>, raw: &str) {
+    for line in raw.lines() {
+        let mut parts = line.split('\t');
+        let Some(add_s) = parts.next() else { continue };
+        let Some(del_s) = parts.next() else { continue };
+        let Some(path) = parts.next() else { continue };
+        let added = add_s.trim().parse::<u32>().unwrap_or(0);
+        let removed = del_s.trim().parse::<u32>().unwrap_or(0);
+        let entry = map.entry(path.trim().replace('\\', "/")).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(added);
+        entry.1 = entry.1.saturating_add(removed);
+    }
+}
+
+/// Inspect Git branch, worktrees, changed files (+add/-del), and recent commits.
+pub fn git_details(repo_root: Option<String>) -> Result<GitDetailsSnapshot, String> {
+    let root = resolve_repo_root(repo_root)?;
+    let root_s = root.to_string_lossy().to_string();
+
+    let branch = silent_command("git")
+        .args(["-C", &root_s, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "HEAD".to_string());
+
+    let wt_raw = silent_command("git")
+        .args(["-C", &root_s, "worktree", "list", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let worktrees = parse_worktrees_porcelain(&wt_raw);
+
+    let mut numstats = std::collections::HashMap::<String, (u32, u32)>::new();
+    for args in [
+        vec!["-C", root_s.as_str(), "diff", "--numstat"],
+        vec!["-C", root_s.as_str(), "diff", "--cached", "--numstat"],
+    ] {
+        if let Ok(o) = silent_command("git").args(args).output() {
+            if o.status.success() {
+                add_numstat_counts(&mut numstats, &String::from_utf8_lossy(&o.stdout));
+            }
+        }
+    }
+
+    let status_raw = silent_command("git")
+        .args(["-C", &root_s, "status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let files: Vec<GitFileChange> = status_raw
+        .lines()
+        .filter(|l| l.len() >= 4)
+        .map(|l| {
+            let code = l[..2].trim();
+            let status = if code.is_empty() { "M" } else { code }.to_string();
+            let raw_path = l[3..].trim();
+            let path = raw_path
+                .split(" -> ")
+                .last()
+                .unwrap_or(raw_path)
+                .trim_matches('"')
+                .replace('\\', "/");
+            let (added, removed) = numstats.get(&path).copied().unwrap_or((0, 0));
+            GitFileChange {
+                path,
+                status,
+                added,
+                removed,
+            }
+        })
+        .take(80)
+        .collect();
+
+    let log_raw = silent_command("git")
+        .args(["-C", &root_s, "log", "-n", "5", "--pretty=format:%h|%s|%cr"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let recent_commits = log_raw
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '|');
+            let hash = parts.next()?.trim().to_string();
+            let message = parts.next()?.trim().to_string();
+            let relative_time = parts.next().unwrap_or("").trim().to_string();
+            if hash.is_empty() {
+                return None;
+            }
+            Some(GitCommitInfo {
+                hash,
+                message,
+                relative_time,
+            })
+        })
+        .collect();
+
+    Ok(GitDetailsSnapshot {
+        root: root.display().to_string(),
+        branch,
+        worktrees,
+        files,
+        recent_commits,
+    })
+}
+
+fn cap_diff_output(raw: String) -> String {
+    const MAX_CHARS: usize = 12_000;
+    if raw.chars().count() <= MAX_CHARS {
+        raw
+    } else {
+        let mut cut: String = raw.chars().take(MAX_CHARS).collect();
+        cut.push_str("\n…(diff truncated)");
+        cut
+    }
+}
+
+/// Return a unified diff for a single relative file path (capped to 12 KB).
+pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<String, String> {
+    let rel = file_path.trim().replace('\\', "/");
+    if rel.is_empty()
+        || Path::new(&rel).is_absolute()
+        || rel.starts_with('/')
+        || rel.contains(':')
+        || rel.split('/').any(|seg| seg == "..")
+    {
+        return Err("Invalid file path for diff.".to_string());
+    }
+    let root = resolve_repo_root(repo_root)?;
+    let root_s = root.to_string_lossy().to_string();
+
+    let out_head = silent_command("git")
+        .args(["-C", &root_s, "diff", "HEAD", "--", &rel])
+        .output()
+        .map_err(|err| format!("git diff failed: {err}"))?;
+    if out_head.status.success() {
+        let text = String::from_utf8_lossy(&out_head.stdout).into_owned();
+        if !text.trim().is_empty() {
+            return Ok(cap_diff_output(text));
+        }
+    }
+
+    let out_wt = silent_command("git")
+        .args(["-C", &root_s, "diff", "--", &rel])
+        .output()
+        .map_err(|err| format!("git diff failed: {err}"))?;
+    if out_wt.status.success() {
+        let text = String::from_utf8_lossy(&out_wt.stdout).into_owned();
+        if !text.trim().is_empty() {
+            return Ok(cap_diff_output(text));
+        }
+    }
+
+    // Fallback for untracked files: show contents prefixed with `+ `.
+    let full = root.join(&rel);
+    if full.is_file() {
+        let content = fs::read_to_string(&full)
+            .map_err(|err| format!("Could not read untracked file: {err}"))?;
+        let prefixed = content
+            .lines()
+            .take(250)
+            .map(|l| format!("+{l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(cap_diff_output(format!(
+            "--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1 @@\n{prefixed}"
+        )));
+    }
+    Ok("(no diff output)".to_string())
+}
+
+fn is_valid_branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && !branch.contains("..")
+        && !branch.ends_with('/')
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.'))
+}
+
+/// Create an isolated sibling Git worktree on a new or existing branch.
+pub fn git_create_worktree(
+    repo_root: Option<String>,
+    branch: String,
+) -> Result<GitWorktreeInfo, String> {
+    let br = branch.trim();
+    if !is_valid_branch_name(br) {
+        return Err("Invalid branch name. Use letters, digits, -, _, /, or .".to_string());
+    }
+    let root = resolve_repo_root(repo_root)?;
+    let root_s = root.to_string_lossy().to_string();
+    let parent = root
+        .parent()
+        .ok_or_else(|| "Repository has no parent directory for sibling worktree.".to_string())?;
+    let repo_name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("repo");
+    let sanitized: String = br
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+        .collect();
+    let wt_path = parent.join(format!("{repo_name}-wt-{sanitized}"));
+    let wt_s = wt_path.to_string_lossy().to_string();
+
+    let branch_exists = silent_command("git")
+        .args(["-C", &root_s, "show-ref", "--verify", "--quiet", &format!("refs/heads/{br}")])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let out = if branch_exists {
+        silent_command("git")
+            .args(["-C", &root_s, "worktree", "add", &wt_s, br])
+            .output()
+    } else {
+        silent_command("git")
+            .args(["-C", &root_s, "worktree", "add", "-b", br, &wt_s])
+            .output()
+    }
+    .map_err(|err| format!("Failed creating worktree: {err}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "git worktree add failed.".to_string()
+        } else {
+            err
+        });
+    }
+
+    let head = silent_command("git")
+        .args(["-C", &wt_s, "rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    Ok(GitWorktreeInfo {
+        path: strip_windows_verbatim(wt_path).display().to_string(),
+        branch: br.to_string(),
+        head,
+        is_main: false,
+    })
+}
+
+/// Remove a non-main Git worktree listed by `git worktree list --porcelain`.
+pub fn git_remove_worktree(
+    repo_root: Option<String>,
+    worktree_path: String,
+) -> Result<String, String> {
+    let root = resolve_repo_root(repo_root)?;
+    let root_s = root.to_string_lossy().to_string();
+    let wt_raw = silent_command("git")
+        .args(["-C", &root_s, "worktree", "list", "--porcelain"])
+        .output()
+        .map_err(|err| format!("Failed listing worktrees: {err}"))?;
+    let worktrees = parse_worktrees_porcelain(&String::from_utf8_lossy(&wt_raw.stdout));
+    let target_norm = strip_windows_verbatim(
+        PathBuf::from(worktree_path.trim())
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(worktree_path.trim())),
+    )
+    .to_string_lossy()
+    .replace('\\', "/")
+    .to_lowercase();
+
+    let matched = worktrees.iter().find(|w| {
+        let norm = strip_windows_verbatim(
+            PathBuf::from(&w.path)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(&w.path)),
+        )
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase();
+        norm == target_norm
+    });
+
+    let Some(entry) = matched else {
+        return Err("Worktree path is not registered with this repository.".to_string());
+    };
+    if entry.is_main {
+        return Err("Refusing to remove the main repository worktree.".to_string());
+    }
+
+    let out = silent_command("git")
+        .args(["-C", &root_s, "worktree", "remove", &entry.path])
+        .output()
+        .map_err(|err| format!("Failed removing worktree: {err}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "git worktree remove failed.".to_string()
+        } else {
+            err
+        });
+    }
+    Ok(format!("Removed worktree {}.", entry.branch))
+}
+
+/// Stage all changes and create a commit in the specified repository/worktree.
+pub fn git_commit_all(repo_root: Option<String>, message: String) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit message cannot be empty.".to_string());
+    }
+    let root = resolve_repo_root(repo_root)?;
+    let root_s = root.to_string_lossy().to_string();
+    let add_out = silent_command("git")
+        .args(["-C", &root_s, "add", "-A"])
+        .output()
+        .map_err(|err| format!("git add failed: {err}"))?;
+    if !add_out.status.success() {
+        return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
+    }
+    let commit_out = silent_command("git")
+        .args(["-C", &root_s, "commit", "-m", msg])
+        .output()
+        .map_err(|err| format!("git commit failed: {err}"))?;
+    if !commit_out.status.success() {
+        let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+        let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        return Err(if !err.is_empty() { err } else { out });
+    }
+    Ok(format!("Committed: {}", truncate_inline(msg, 60)))
+}
+
+/// Parse the tail of an Antigravity or Codex JSONL transcript into recent entries.
+pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTranscriptEntry> {
+    let mut entries: Vec<SessionTranscriptEntry> = Vec::new();
+    for line in tail.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = val
+            .pointer("/type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if matches!(kind, "session_meta" | "turn_context") {
+            continue;
+        }
+        let role = val
+            .pointer("/role")
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
+            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
+            .or_else(|| val.pointer("/tool").and_then(Value::as_str))
+            .or_else(|| if !kind.is_empty() { Some(kind) } else { None })
+            .unwrap_or("step")
+            .trim()
+            .to_string();
+        let raw_text = val
+            .pointer("/toolSummary")
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/args/toolSummary").and_then(Value::as_str))
+            .or_else(|| val.pointer("/payload/message").and_then(Value::as_str))
+            .or_else(|| val.pointer("/payload/summary").and_then(Value::as_str))
+            .or_else(|| val.pointer("/summary").and_then(Value::as_str))
+            .or_else(|| val.pointer("/message").and_then(Value::as_str))
+            .or_else(|| val.pointer("/content").and_then(Value::as_str))
+            .or_else(|| val.pointer("/text").and_then(Value::as_str))
+            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
+            .or_else(|| val.pointer("/tool").and_then(Value::as_str));
+        let Some(text_raw) = raw_text else {
+            continue;
+        };
+        let text = truncate_inline(text_raw, 180);
+        if text.is_empty() || matches!(text.as_str(), "session_meta" | "turn_context") {
+            continue;
+        }
+        let time = val
+            .pointer("/timestamp")
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/time").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let short_time = if let Some(t_idx) = time.find('T') {
+            time[t_idx + 1..].chars().take(8).collect()
+        } else {
+            time.chars().take(8).collect()
+        };
+        if let Some(last) = entries.last() {
+            if last.role == role && last.text == text {
+                continue;
+            }
+        }
+        entries.push(SessionTranscriptEntry {
+            role,
+            text,
+            time: short_time,
+        });
+    }
+    if entries.len() > max_entries {
+        entries.split_off(entries.len() - max_entries)
+    } else {
+        entries
+    }
+}
+
+/// Read the last 12 parsed steps from an Antigravity or Codex session JSONL log.
+pub fn session_transcript(
+    source: String,
+    session_id: String,
+) -> Result<Vec<SessionTranscriptEntry>, String> {
+    let home = user_home_dir().ok_or_else(|| "Could not resolve home directory.".to_string())?;
+    let needle = session_id.trim();
+    if needle.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    let src = source.trim().to_lowercase();
+    let target_file = if src.contains("antigravity") {
+        let brain_dir = home.join(".gemini").join("antigravity").join("brain");
+        let entries = fs::read_dir(&brain_dir)
+            .map_err(|err| format!("Could not read Antigravity brain directory: {err}"))?;
+        let mut found = None;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(needle) {
+                let candidate = entry
+                    .path()
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                if candidate.is_file() {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+        }
+        found
+    } else {
+        let root = home.join(".codex").join("sessions");
+        let mut files = Vec::new();
+        collect_jsonl_files(&root, 4, &mut files);
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files
+            .into_iter()
+            .find(|(_, p)| {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|stem| stem.ends_with(needle) || stem.contains(needle))
+                    .unwrap_or(false)
+            })
+            .map(|(_, p)| p)
+    };
+    let Some(path) = target_file else {
+        return Err(format!("Transcript not found for {source} session '{needle}'."));
+    };
+    let tail = read_file_tail(&path, 48 * 1024)
+        .ok_or_else(|| "Could not read transcript file.".to_string())?;
+    Ok(parse_transcript_tail(&tail, 12))
+}
+
+fn query_git_status() -> Option<GitRepoInfo> {
+    let root = default_repo_root()?;
     let branch_out = silent_command("git")
         .args(["-C", &root.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"])
         .output()
@@ -1212,6 +1986,7 @@ pub fn live_activity(runtime: &BridgeRuntime) -> LiveActivitySnapshot {
         } else {
             Vec::new()
         };
+    let listening_ports = query_listening_dev_ports();
     let git = query_git_status();
     let secs = now
         .duration_since(UNIX_EPOCH)
@@ -1222,6 +1997,7 @@ pub fn live_activity(runtime: &BridgeRuntime) -> LiveActivitySnapshot {
         terminal_tasks,
         agent_sessions,
         docker_containers,
+        listening_ports,
         git,
         recent_events: runtime.recent_events(),
         pending_escalations: runtime.pending_escalations(),
@@ -1764,5 +2540,114 @@ mod tests {
 
         assert!(docker_action("my-app".to_string(), "rm".to_string()).is_err());
         assert!(docker_action("bad;name".to_string(), "restart".to_string()).is_err());
+    }
+
+    #[test]
+    fn kill_process_blocks_unsafe_pids() {
+        assert!(kill_process(0).is_err());
+        assert!(kill_process(4).is_err());
+        assert!(kill_process(std::process::id()).is_err());
+    }
+
+    #[test]
+    fn open_local_url_rejects_non_loopback() {
+        assert!(open_local_url("https://example.com".to_string()).is_err());
+        assert!(open_local_url("http://127.0.0.1:3000 & calc".to_string()).is_err());
+        assert!(open_local_url("file:///c:/windows".to_string()).is_err());
+        assert!(open_local_url("http://127.0.0.1:3000;ls".to_string()).is_err());
+    }
+
+    #[test]
+    fn parse_transcript_tail_extracts_recent_steps() {
+        let raw = concat!(
+            "{\"type\":\"session_meta\",\"summary\":\"ignore me\"}\n",
+            "{\"type\":\"turn_context\",\"summary\":\"ignore too\"}\n",
+            "{\"role\":\"user\",\"content\":\"Fix the sidebar tabs\",\"timestamp\":\"2026-12-26T14:01:02Z\"}\n",
+            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated OrchestratorPanel\",\"timestamp\":\"2026-12-26T14:01:15Z\"}\n",
+            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated OrchestratorPanel\",\"timestamp\":\"2026-12-26T14:01:16Z\"}\n",
+            "{\"payload\":{\"role\":\"assistant\",\"message\":\"All checks passing\"},\"timestamp\":\"2026-12-26T14:01:30Z\"}\n"
+        );
+        let parsed = parse_transcript_tail(raw, 10);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[0].text, "Fix the sidebar tabs");
+        assert_eq!(parsed[0].time, "14:01:02");
+        assert_eq!(parsed[1].role, "edit_file");
+        assert_eq!(parsed[1].text, "Updated OrchestratorPanel");
+        assert_eq!(parsed[2].role, "assistant");
+        assert_eq!(parsed[2].text, "All checks passing");
+    }
+
+    #[test]
+    fn git_details_diff_and_worktree_lifecycle() {
+        let base = std::env::temp_dir().join(format!(
+            "formadeck-git-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo_s = repo.to_string_lossy().to_string();
+
+        let run_git = |args: &[&str]| {
+            let out = silent_command("git")
+                .args(["-C", &repo_s])
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@formadeck.local"]);
+        run_git(&["config", "user.name", "FormaDeck Test"]);
+
+        let file = repo.join("hello.txt");
+        fs::write(&file, "line one\nline two\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-m", "initial commit"]);
+
+        // Edit tracked file and verify diff + numstat counts.
+        fs::write(&file, "line one\nline two updated\nline three\n").unwrap();
+        let details = git_details(Some(repo_s.clone())).expect("git details");
+        assert_eq!(details.branch, "main");
+        assert_eq!(details.worktrees.len(), 1);
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(details.files[0].path, "hello.txt");
+        assert_eq!(details.files[0].added, 2);
+        assert_eq!(details.files[0].removed, 1);
+        assert_eq!(details.recent_commits.len(), 1);
+
+        let diff = git_file_diff(Some(repo_s.clone()), "hello.txt".to_string()).expect("diff");
+        assert!(diff.contains("-line two"));
+        assert!(diff.contains("+line two updated"));
+        assert!(diff.contains("+line three"));
+        assert!(git_file_diff(Some(repo_s.clone()), "../secret.txt".to_string()).is_err());
+
+        // Create and remove a sibling worktree safely.
+        let wt = git_create_worktree(Some(repo_s.clone()), "feat/test-wt".to_string())
+            .expect("create worktree");
+        assert_eq!(wt.branch, "feat/test-wt");
+        assert!(!wt.is_main);
+        assert!(PathBuf::from(&wt.path).is_dir());
+
+        // Refuse removing main worktree.
+        assert!(git_remove_worktree(Some(repo_s.clone()), repo_s.clone()).is_err());
+
+        let details_wt = git_details(Some(repo_s.clone())).expect("details with wt");
+        assert_eq!(details_wt.worktrees.len(), 2);
+
+        git_remove_worktree(Some(repo_s.clone()), wt.path.clone()).expect("remove worktree");
+        assert!(!PathBuf::from(&wt.path).exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

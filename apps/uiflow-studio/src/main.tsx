@@ -4,6 +4,7 @@ import { App } from "./App";
 import "./index.css";
 import { EdgeDrawerWindow } from "./overlays/EdgeDrawerWindow";
 import { PetOverlayWindow } from "./overlays/PetOverlayWindow";
+import { PopoutOrchestratorWindow } from "./overlays/PopoutOrchestratorWindow";
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -47,6 +48,9 @@ function Root() {
   }
   if (hash === "#overlay-drawer") {
     return <EdgeDrawerWindow />;
+  }
+  if (hash === "#overlay-popout") {
+    return <PopoutOrchestratorWindow />;
   }
   return <App />;
 }

@@ -12,6 +12,29 @@ const BACKDROP_MAP: Record<string, string> = {
     "radial-gradient(85% 75% at 50% 50%, rgba(245,185,85,0.34), rgba(16,11,4,0.96) 72%), #0e0903",
   "nord-frost": "linear-gradient(145deg, #91b5c9 0%, #6f95ad 100%)",
   "solar-paper": "linear-gradient(145deg, #fdf6e7 0%, #f2e5c6 100%)",
+  "underground-8bit": "linear-gradient(180deg, #000000 0%, #141414 100%)",
+  "phantom-thief":
+    "linear-gradient(125deg, #d90429 0%, #d90429 58%, #0d0d0d 58%, #0d0d0d 66%, #b00320 66%, #d90429 100%)",
+  "magi-command":
+    "radial-gradient(90% 80% at 50% 50%, rgba(255,107,0,0.28), #080706 75%), #080706",
+  "night-city-hud":
+    "radial-gradient(90% 85% at 85% 15%, rgba(0,240,255,0.34), transparent 55%), radial-gradient(80% 75% at 15% 88%, rgba(255,0,60,0.32), transparent 55%), #0d0e15",
+  "lumon-terminal":
+    "radial-gradient(95% 85% at 50% 35%, rgba(124,232,232,0.28), #0b1e1e 72%), #071414",
+  "sunlit-sketchbook":
+    "radial-gradient(circle at 18% 18%, rgba(169,206,226,0.5), transparent 50%), radial-gradient(circle at 84% 82%, rgba(201,116,85,0.32), transparent 48%), #f7f2e7",
+  "ancient-slate":
+    "radial-gradient(90% 80% at 80% 15%, rgba(50,217,255,0.32), transparent 55%), radial-gradient(70% 70% at 20% 85%, rgba(212,175,55,0.22), transparent 55%), #14181e",
+  "halftone-zine":
+    "linear-gradient(135deg, #ffe600 0%, #f8f5ee 45%, #00e5ff 100%)",
+  "pip-boy-3000":
+    "radial-gradient(85% 75% at 50% 50%, rgba(20,254,23,0.28), #071107 74%), #040a04",
+  "yorha-tactical": "linear-gradient(145deg, #e6e1cb 0%, #cbc3a4 100%)",
+  "tactile-synth": "linear-gradient(145deg, #f2f2ee 0%, #d8d8d2 100%)",
+  "grand-concierge": "linear-gradient(145deg, #f2c6c2 0%, #e7a9a3 100%)",
+  "neo-brutalist-ink": "linear-gradient(135deg, #2563eb 0%, #2563eb 48%, #f4f1ea 48%, #f4f1ea 100%)",
+  "aurora-spatial":
+    "radial-gradient(80% 75% at 20% 15%, rgba(103,232,249,0.42), transparent 58%), radial-gradient(80% 75% at 85% 85%, rgba(167,139,250,0.42), transparent 58%), #090e1c",
 };
 
 function resolveBackdrop(pack: ThemePack): string {
@@ -31,24 +54,56 @@ export function PackArtwork({
   pack: ThemePack;
   className?: string;
 }) {
-  const { tokens } = pack;
-  const isRetro = pack.id === "retro-amber-crt" || pack.effects.scanlines;
+  const { tokens, skin } = pack;
+  const isRetro = pack.id === "retro-amber-crt" || pack.effects.scanlines || skin?.texture === "scanlines";
+  const isPixel = skin?.clipStyle === "pixel";
+  const isChamfer = skin?.clipStyle === "chamfer-sm" || skin?.clipStyle === "chamfer-md";
+  const isHalftone = skin?.texture === "halftone";
+  const isHazard = Boolean(skin?.hazardBars);
+  const isDots = skin?.texture === "dots";
+  const isCmyk = skin?.shadowStyle === "cmyk-offset";
+  const windowClip = isChamfer
+    ? "polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%)"
+    : undefined;
+  const windowRadius = isPixel || isChamfer ? "0px" : "8px";
 
   return (
     <div
       className={cn(
-        "relative aspect-[16/10] w-full overflow-hidden rounded-[10px] border border-black/15",
+        "relative aspect-[16/10] w-full overflow-hidden border border-black/15",
+        isPixel ? "rounded-none border-white/60" : "rounded-[10px]",
         className,
       )}
-      style={{ background: resolveBackdrop(pack) }}
+      style={{
+        background: resolveBackdrop(pack),
+        clipPath: isChamfer
+          ? "polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px))"
+          : undefined,
+      }}
       aria-hidden="true"
     >
+      {isHazard ? (
+        <div
+          className="absolute inset-x-0 top-0 z-10 h-[5px]"
+          style={{
+            background: `repeating-linear-gradient(-45deg, ${tokens.accent} 0px, ${tokens.accent} 6px, #080706 6px, #080706 12px)`,
+          }}
+        />
+      ) : null}
+
       {/* Back-left IDE window */}
       <div
-        className="absolute left-[7%] top-[14%] h-[78%] w-[68%] overflow-hidden rounded-t-[8px] border shadow-[0_14px_30px_-10px_rgba(0,0,0,0.45)]"
+        className="absolute left-[7%] top-[14%] h-[78%] w-[68%] overflow-hidden border"
         style={{
           background: tokens.bg,
-          borderColor: `${tokens.muted}35`,
+          borderColor: isPixel ? tokens.text : `${tokens.muted}35`,
+          borderWidth: isPixel || isCmyk ? "2px" : "1px",
+          borderTopLeftRadius: windowRadius,
+          borderTopRightRadius: windowRadius,
+          clipPath: windowClip,
+          boxShadow: isCmyk
+            ? "-2px -2px 0 #00e5ff, 3px 3px 0 #ff007f"
+            : "0 14px 30px -10px rgba(0,0,0,0.45)",
         }}
       >
         {/* Title bar */}
@@ -147,6 +202,24 @@ export function PackArtwork({
           style={{
             backgroundImage:
               "repeating-linear-gradient(0deg, rgba(0,0,0,0.6) 0px, rgba(0,0,0,0.6) 1px, transparent 1px, transparent 3px)",
+          }}
+        />
+      ) : null}
+      {isHalftone ? (
+        <div
+          className="pointer-events-none absolute inset-0 opacity-25"
+          style={{
+            backgroundImage: "radial-gradient(rgba(0,0,0,0.55) 1.2px, transparent 1.3px)",
+            backgroundSize: "7px 7px",
+          }}
+        />
+      ) : null}
+      {isDots ? (
+        <div
+          className="pointer-events-none absolute inset-0 opacity-20"
+          style={{
+            backgroundImage: "radial-gradient(rgba(0,0,0,0.6) 0.9px, transparent 1px)",
+            backgroundSize: "6px 6px",
           }}
         />
       ) : null}

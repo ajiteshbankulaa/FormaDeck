@@ -77,6 +77,14 @@ export function SettingsModal() {
                 );
               })}
             </div>
+            <div className="panel-inset px-3 py-2">
+              <Toggle
+                checked={state.linkStudioSkin}
+                onChange={(enabled) => dispatch({ type: "setLinkStudioSkin", enabled })}
+                label="Link Studio UI skin to active pack"
+                description="Apply each pack's custom geometry, textures, motion, and icon overrides inside FormaDeck Studio."
+              />
+            </div>
           </section>
 
           {/* Navigation layout switcher */}

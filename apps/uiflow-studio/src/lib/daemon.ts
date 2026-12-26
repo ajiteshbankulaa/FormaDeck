@@ -194,11 +194,55 @@ export interface QuickCommandResult {
   durationMs: number;
 }
 
+export interface ListeningPortInfo {
+  port: number;
+  pid: number;
+  processName: string;
+  url: string;
+}
+
+export interface GitWorktreeInfo {
+  path: string;
+  branch: string;
+  head: string;
+  isMain: boolean;
+}
+
+export interface GitFileChange {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  message: string;
+  relativeTime: string;
+}
+
+export interface GitDetailsSnapshot {
+  root: string;
+  branch: string;
+  worktrees: GitWorktreeInfo[];
+  files: GitFileChange[];
+  recentCommits: GitCommitInfo[];
+}
+
+export interface SessionTranscriptEntry {
+  role: string;
+  text: string;
+  time: string;
+}
+
+export type QuickCommandTarget = "shell" | "codex" | "gemini" | "claude" | "opencode";
+
 export interface LiveActivitySnapshot {
   runningApps: string[];
   terminalTasks: LiveTerminalTask[];
   agentSessions: LiveAgentSession[];
   dockerContainers: Array<{ name: string; status: string; image: string; running: boolean }>;
+  listeningPorts?: ListeningPortInfo[];
   git: { branch: string; changedFiles: number; root: string } | null;
   recentEvents: LiveHookEvent[];
   pendingEscalations: unknown[];
@@ -391,7 +435,7 @@ export async function focusStudioWindow(): Promise<void> {
 
 export async function runQuickCommand(
   command: string,
-  target: "shell" | "codex" | "gemini" = "shell",
+  target: QuickCommandTarget = "shell",
   cwd?: string,
 ): Promise<{ ok: true; result: QuickCommandResult } | { ok: false; error: string }> {
   if (!isTauriRuntime()) {
@@ -464,5 +508,173 @@ export async function resetElectronTheme(port: number): Promise<ResolveResult> {
     return { ok: true };
   } catch (error) {
     return { ok: false, error: toErrorMessage(error, "Reset failed.") };
+  }
+}
+
+export async function fetchGitDetails(
+  repoRoot?: string | null,
+): Promise<{ ok: true; data: GitDetailsSnapshot } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required for Git details." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const data = await invoke<GitDetailsSnapshot>("uiflow_git_details", {
+      repoRoot: repoRoot ?? null,
+    });
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed loading Git details.") };
+  }
+}
+
+export async function fetchGitFileDiff(
+  repoRoot: string | null | undefined,
+  filePath: string,
+): Promise<{ ok: true; diff: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required for diffs." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const diff = await invoke<string>("uiflow_git_file_diff", {
+      repoRoot: repoRoot ?? null,
+      filePath,
+    });
+    return { ok: true, diff };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed loading diff.") };
+  }
+}
+
+export async function createGitWorktree(
+  repoRoot: string | null | undefined,
+  branch: string,
+): Promise<{ ok: true; worktree: GitWorktreeInfo } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to create worktrees." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const worktree = await invoke<GitWorktreeInfo>("uiflow_git_create_worktree", {
+      repoRoot: repoRoot ?? null,
+      branch,
+    });
+    return { ok: true, worktree };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed creating worktree.") };
+  }
+}
+
+export async function removeGitWorktree(
+  repoRoot: string | null | undefined,
+  worktreePath: string,
+): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to remove worktrees." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("uiflow_git_remove_worktree", {
+      repoRoot: repoRoot ?? null,
+      worktreePath,
+    });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed removing worktree.") };
+  }
+}
+
+export async function commitGitAll(
+  repoRoot: string | null | undefined,
+  message: string,
+): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to commit." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const summary = await invoke<string>("uiflow_git_commit_all", {
+      repoRoot: repoRoot ?? null,
+      message,
+    });
+    return { ok: true, summary };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Commit failed.") };
+  }
+}
+
+export async function killProcessNative(pid: number): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to stop processes." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("uiflow_kill_process", { pid });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed stopping process.") };
+  }
+}
+
+export async function openLocalUrlNative(url: string): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to open localhost URLs." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("uiflow_open_local_url", { url });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed opening URL.") };
+  }
+}
+
+export async function fetchSessionTranscript(
+  source: string,
+  sessionId: string,
+): Promise<{ ok: true; entries: SessionTranscriptEntry[] } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required for transcripts." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const entries = await invoke<SessionTranscriptEntry[]>("uiflow_session_transcript", {
+      source,
+      sessionId,
+    });
+    return { ok: true, entries };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed reading transcript.") };
+  }
+}
+
+export async function toggleEdgeDrawer(): Promise<boolean | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean>("uiflow_toggle_edge_drawer");
+  } catch {
+    return null;
+  }
+}
+
+export async function openPopoutWindow(tab?: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_open_popout", { tab: tab ?? null });
+  } catch {
+    // ignore
+  }
+}
+
+export async function setPopoutAlwaysOnTop(pinned: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_set_popout_always_on_top", { pinned });
+  } catch {
+    // ignore
   }
 }

@@ -81,7 +81,25 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
       return { ...state, view: action.view };
 
     case "setAesthetic":
-      return { ...state, aesthetic: action.aesthetic };
+      return {
+        ...state,
+        aesthetic: action.aesthetic,
+        linkStudioSkin: false,
+        previewSkinPackId: null,
+      };
+
+    case "setLinkStudioSkin":
+      return {
+        ...state,
+        linkStudioSkin: action.enabled,
+        previewSkinPackId: action.enabled ? null : state.previewSkinPackId,
+      };
+
+    case "setPreviewSkin":
+      return {
+        ...state,
+        previewSkinPackId: action.packId,
+      };
 
     case "setNavLayout":
       return { ...state, navLayout: action.navLayout };
@@ -296,6 +314,8 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         activePackId: targetPack.id,
         selectedPackId: targetPack.id,
         draftPack: clonePack(targetPack),
+        linkStudioSkin: true,
+        previewSkinPackId: null,
         diffOpen: false,
         diffPackId: null,
         tools: state.tools.map((tool) =>

@@ -35,12 +35,12 @@ describe("studioReducer", () => {
 
   it("supports companion presets and independent toggles", () => {
     let state = createInitialState();
-    expect(state.companion.characterEnabled).toBe(true);
-    expect(state.companion.edgeDrawerEnabled).toBe(false);
-
-    state = studioReducer(state, { type: "setCompanionPreset", preset: "drawer" });
     expect(state.companion.characterEnabled).toBe(false);
     expect(state.companion.edgeDrawerEnabled).toBe(true);
+
+    state = studioReducer(state, { type: "setCompanionPreset", preset: "character" });
+    expect(state.companion.characterEnabled).toBe(true);
+    expect(state.companion.edgeDrawerEnabled).toBe(false);
 
     state = studioReducer(state, { type: "setCompanionPreset", preset: "both" });
     expect(state.companion.characterEnabled).toBe(true);
@@ -103,5 +103,24 @@ describe("studioReducer", () => {
     expect(state.companion.edgeExpandMode).toBe("click");
     expect(state.companion.edgeModules.docker).toBe(false);
     expect(state.companion.edgeModules.antigravity).toBe(true);
+  });
+
+  it("manages live skin preview and aesthetic skin override", () => {
+    let state = createInitialState();
+    expect(state.linkStudioSkin).toBe(true);
+    expect(state.previewSkinPackId).toBeNull();
+
+    state = studioReducer(state, { type: "setPreviewSkin", packId: "night-city-hud" });
+    expect(state.previewSkinPackId).toBe("night-city-hud");
+
+    state = studioReducer(state, { type: "setAesthetic", aesthetic: "paper" });
+    expect(state.aesthetic).toBe("paper");
+    expect(state.linkStudioSkin).toBe(false);
+    expect(state.previewSkinPackId).toBeNull();
+
+    state = studioReducer(state, { type: "applyPack", packId: "underground-8bit" });
+    expect(state.activePackId).toBe("underground-8bit");
+    expect(state.linkStudioSkin).toBe(true);
+    expect(state.previewSkinPackId).toBeNull();
   });
 });

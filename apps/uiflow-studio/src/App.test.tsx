@@ -55,6 +55,37 @@ describe("Marketplace", () => {
     fireEvent.click(screen.getByRole("button", { name: /Undo last apply \(Cozy Matcha\)/ }));
     expect(screen.queryByRole("button", { name: /Undo last apply/ })).not.toBeInTheDocument();
   });
+
+  it("shows Master Suite categories and applies/clears live Studio UI skins", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Games" }));
+    expect(screen.getByTestId("pack-card-underground-8bit")).toBeInTheDocument();
+    expect(screen.getByTestId("pack-card-ancient-slate")).toBeInTheDocument();
+    expect(screen.queryByTestId("pack-card-minimal-ink")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Anime" }));
+    expect(screen.getByTestId("pack-card-magi-command")).toBeInTheDocument();
+    expect(screen.getByTestId("pack-card-phantom-thief")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Film & TV" }));
+    expect(screen.getByTestId("pack-card-lumon-terminal")).toBeInTheDocument();
+    expect(screen.getByTestId("pack-card-grand-concierge")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Art Styles" }));
+    expect(screen.getByTestId("pack-card-tactile-synth")).toBeInTheDocument();
+    expect(screen.getByTestId("pack-card-neo-brutalist-ink")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Games" }));
+    fireEvent.click(screen.getByTestId("pack-card-underground-8bit"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Skin Live" }));
+    expect(document.documentElement.dataset.skin).toBe("underground-8bit");
+    expect(document.documentElement.dataset.skinClip).toBe("pixel");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    fireEvent.click(screen.getByTestId("aesthetic-paper"));
+    expect(document.documentElement.dataset.aesthetic).toBe("paper");
+    expect(document.documentElement.dataset.skin).toBeUndefined();
+  });
 });
 
 describe("Editor", () => {
@@ -80,8 +111,9 @@ describe("Companion & Edge Drawer", () => {
     render(<App />);
     // In-window floating companion is intentionally omitted from the main Studio shell
     // to prevent duplicate companions alongside the native OS #overlay-pet window.
+    // The Edge Orchestrator handle is enabled by default.
     expect(screen.queryByTestId("floating-companion")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("edge-drawer-overlay")).not.toBeInTheDocument();
+    expect(screen.getByTestId("edge-drawer-overlay")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Companion" }));
     fireEvent.click(screen.getByRole("button", { name: "Both" }));

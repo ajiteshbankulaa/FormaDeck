@@ -129,6 +129,102 @@ async fn uiflow_focus_app(app_name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn uiflow_git_details(
+    repo_root: Option<String>,
+) -> Result<bridge::GitDetailsSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::git_details(repo_root))
+        .await
+        .map_err(|err| format!("Git details task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_git_file_diff(
+    repo_root: Option<String>,
+    file_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::git_file_diff(repo_root, file_path))
+        .await
+        .map_err(|err| format!("Git diff task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_git_create_worktree(
+    repo_root: Option<String>,
+    branch: String,
+) -> Result<bridge::GitWorktreeInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::git_create_worktree(repo_root, branch))
+        .await
+        .map_err(|err| format!("Create worktree task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_git_remove_worktree(
+    repo_root: Option<String>,
+    worktree_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        bridge::git_remove_worktree(repo_root, worktree_path)
+    })
+    .await
+    .map_err(|err| format!("Remove worktree task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_git_commit_all(
+    repo_root: Option<String>,
+    message: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::git_commit_all(repo_root, message))
+        .await
+        .map_err(|err| format!("Git commit task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_kill_process(pid: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::kill_process(pid))
+        .await
+        .map_err(|err| format!("Kill process task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_open_local_url(url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::open_local_url(url))
+        .await
+        .map_err(|err| format!("Open URL task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_session_transcript(
+    source: String,
+    session_id: String,
+) -> Result<Vec<bridge::SessionTranscriptEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::session_transcript(source, session_id))
+        .await
+        .map_err(|err| format!("Session transcript task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_toggle_edge_drawer(
+    app: tauri::AppHandle,
+    store: tauri::State<'_, overlays::OverlayStateStore>,
+) -> Result<bool, String> {
+    overlays::toggle_edge_drawer(&app, &store)
+}
+
+#[tauri::command]
+async fn uiflow_open_popout(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    overlays::open_popout_window(&app, tab)
+}
+
+#[tauri::command]
+async fn uiflow_set_popout_always_on_top(
+    app: tauri::AppHandle,
+    pinned: bool,
+) -> Result<(), String> {
+    overlays::set_popout_always_on_top(&app, pinned)
+}
+
+#[tauri::command]
 async fn uiflow_sync_overlays(
     app: tauri::AppHandle,
     store: tauri::State<'_, overlays::OverlayStateStore>,
@@ -187,9 +283,20 @@ pub fn run() {
             uiflow_run_quick_command,
             uiflow_docker_action,
             uiflow_focus_app,
+            uiflow_git_details,
+            uiflow_git_file_diff,
+            uiflow_git_create_worktree,
+            uiflow_git_remove_worktree,
+            uiflow_git_commit_all,
+            uiflow_kill_process,
+            uiflow_open_local_url,
+            uiflow_session_transcript,
             uiflow_sync_overlays,
             uiflow_get_overlay_state,
             uiflow_set_edge_drawer_expanded,
+            uiflow_toggle_edge_drawer,
+            uiflow_open_popout,
+            uiflow_set_popout_always_on_top,
             uiflow_set_pet_click_through,
             uiflow_focus_studio_window,
         ])
