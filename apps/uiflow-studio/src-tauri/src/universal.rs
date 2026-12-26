@@ -1100,7 +1100,72 @@ pub fn apply_codex_theme_files(home: &Path, theme: &ThemeManifest) -> Vec<String
             written.push("~/.codex/config.toml".into());
         }
     }
+    if let Ok(true) = sync_codex_global_state_accent(home, theme) {
+        written.push("~/.codex/.codex-global-state.json".into());
+    }
     written
+}
+
+/// Persist the active pack's accent hex directly into Codex Desktop's
+/// `appearance-accents` atom in `~/.codex/.codex-global-state.json` (and
+/// best-effort into `~/.codex/.codex-global-state.sqlite` when unlocked).
+pub fn sync_codex_global_state_accent(home: &Path, theme: &ThemeManifest) -> Result<bool, String> {
+    let accent = hex6(&theme.tokens.accent);
+    let desired = json!({ "light": accent, "dark": accent });
+    let mut changed = false;
+
+    let json_path = home.join(".codex").join(".codex-global-state.json");
+    if json_path.is_file() {
+        let raw = fs::read_to_string(&json_path)
+            .map_err(|e| format!("Failed reading {}: {e}", json_path.display()))?;
+        if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+            if let Some(root) = doc.as_object_mut() {
+                for (k, v) in root.iter_mut() {
+                    if k.starts_with("electron-owner-atoms:") {
+                        if let Some(atoms) = v.as_object_mut() {
+                            if atoms.get("appearance-accents") != Some(&desired) {
+                                atoms.insert("appearance-accents".into(), desired.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    let pretty = serde_json::to_string(&doc)
+                        .map_err(|e| format!("Failed serializing Codex global state: {e}"))?;
+                    let _ = write_file_if_changed(&json_path, &pretty)?;
+                }
+            }
+        }
+    }
+
+    // Best-effort update in SQLite mirror (gracefully ignored if Codex holds an exclusive lock).
+    let sqlite_path = home.join(".codex").join(".codex-global-state.sqlite");
+    if sqlite_path.is_file() && find_bin(&["python", "python3"]).is_some() {
+        let py = find_bin(&["python", "python3"]).unwrap();
+        let accent_json = serde_json::to_string(&desired).unwrap_or_default();
+        let script = r#"
+import sqlite3, sys
+db, val = sys.argv[1], sys.argv[2]
+try:
+    c = sqlite3.connect(db, timeout=2.0)
+    cur = c.execute("UPDATE settings SET value = ? WHERE scope LIKE 'electron-owner-atoms:%' AND key = 'appearance-accents'", (val,))
+    c.commit()
+    c.close()
+except Exception:
+    pass
+"#;
+        let mut cmd = std::process::Command::new(py);
+        cmd.args(["-c", script, &sqlite_path.to_string_lossy(), &accent_json]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.output();
+    }
+
+    Ok(changed)
 }
 
 /// Sync `~/.config/opencode/tui.json` with the active FormaDeck theme id while preserving existing keys.
@@ -1501,6 +1566,44 @@ mod tests {
         assert_eq!(doc.get("scroll_speed"), Some(&json!(3)));
         assert_eq!(doc.get("theme"), Some(&json!(format!("formadeck-{}", dark.id))));
         assert!(!sync_opencode_tui_json(&fake_home, &dark).unwrap());
+        let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn codex_global_state_json_accent_sync_preserves_other_keys() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let fake_home = std::env::temp_dir().join(format!("fd-codex-gs-{stamp}"));
+        let codex_dir = fake_home.join(".codex");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let gs_path = codex_dir.join(".codex-global-state.json");
+        let initial = json!({
+            "project-order": ["alpha", "beta"],
+            "electron-owner-atoms:owner123": {
+                "codexCloudAccess": "enabled",
+                "appearance-accents": { "light": null, "dark": null }
+            }
+        });
+        fs::write(&gs_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+        let dark = sample_theme(false);
+        assert!(sync_codex_global_state_accent(&fake_home, &dark).unwrap());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&gs_path).unwrap()).unwrap();
+        assert_eq!(after.get("project-order"), Some(&json!(["alpha", "beta"])));
+        assert_eq!(
+            after.pointer("/electron-owner-atoms:owner123/codexCloudAccess"),
+            Some(&json!("enabled"))
+        );
+        let expected_accent = hex6(&dark.tokens.accent);
+        assert_eq!(
+            after.pointer("/electron-owner-atoms:owner123/appearance-accents/dark"),
+            Some(&json!(expected_accent))
+        );
+        assert_eq!(
+            after.pointer("/electron-owner-atoms:owner123/appearance-accents/light"),
+            Some(&json!(expected_accent))
+        );
+        // Idempotent on second call.
+        assert!(!sync_codex_global_state_accent(&fake_home, &dark).unwrap());
         let _ = fs::remove_dir_all(&fake_home);
     }
 }

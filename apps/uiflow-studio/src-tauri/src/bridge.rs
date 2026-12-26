@@ -2201,6 +2201,7 @@ pub async fn apply_pack(
     pack_spec: String,
     custom_pack: Option<CustomPackInput>,
     enabled_tool_ids: Option<Vec<String>>,
+    skin_store: Option<&crate::window_skin::WindowSkinStore>,
 ) -> Result<ApplyReport, String> {
     let _guard = apply_mutex().lock().await;
     let env = runtime_env()?;
@@ -2227,6 +2228,9 @@ pub async fn apply_pack(
         .map_err(|err| format!("Apply failed: {err}"));
 
     if let (Ok(report), Some(theme)) = (&mut result, active_theme.as_ref()) {
+        if let Some(store) = skin_store {
+            store.apply_theme(theme);
+        }
         let theme_clone = theme.clone();
         let uni_filter = filter_set.clone();
         let sync_os = uni_filter

@@ -686,6 +686,49 @@ export async function openPopoutWindow(tab?: string): Promise<void> {
   }
 }
 
+export interface WindowSkinState {
+  enabled: boolean;
+  borderEnabled: boolean;
+  tintOpacity: number;
+  scanlines: boolean;
+  accent: string;
+  bg: string;
+  surface: string;
+  packName: string;
+  targetApps: string[];
+  activeApp: string | null;
+}
+
+export async function getWindowSkinState(): Promise<WindowSkinState | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<WindowSkinState>("uiflow_get_window_skin_state");
+  } catch {
+    return null;
+  }
+}
+
+export async function updateWindowSkinConfig(config: {
+  enabled: boolean;
+  borderEnabled: boolean;
+  tintOpacity: number;
+  targetApps: string[];
+}): Promise<WindowSkinState | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<WindowSkinState>("uiflow_update_window_skin_config", {
+      enabled: config.enabled,
+      borderEnabled: config.borderEnabled,
+      tintOpacity: config.tintOpacity,
+      targetApps: config.targetApps,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function setPopoutAlwaysOnTop(pinned: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   try {

@@ -10,9 +10,10 @@ mod daemon;
 mod electron_cdp;
 mod overlays;
 mod universal;
+mod window_skin;
 
 use serde_json::Value;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use uiflow_app::apply::{ApplyReport, UndoReport};
 
 #[tauri::command]
@@ -59,11 +60,36 @@ async fn uiflow_preview_diff(
 
 #[tauri::command]
 async fn uiflow_apply_pack(
+    app: tauri::AppHandle,
+    skin_store: tauri::State<'_, window_skin::WindowSkinStore>,
     pack_id: String,
     custom_pack: Option<bridge::CustomPackInput>,
     enabled_tool_ids: Option<Vec<String>>,
 ) -> Result<ApplyReport, String> {
-    bridge::apply_pack(pack_id, custom_pack, enabled_tool_ids).await
+    let report = bridge::apply_pack(pack_id, custom_pack, enabled_tool_ids, Some(&skin_store)).await?;
+    let _ = app.emit("formadeck:window-skin-state", skin_store.get());
+    Ok(report)
+}
+
+#[tauri::command]
+fn uiflow_get_window_skin_state(
+    skin_store: tauri::State<'_, window_skin::WindowSkinStore>,
+) -> window_skin::WindowSkinState {
+    skin_store.get()
+}
+
+#[tauri::command]
+fn uiflow_update_window_skin_config(
+    app: tauri::AppHandle,
+    skin_store: tauri::State<'_, window_skin::WindowSkinStore>,
+    enabled: bool,
+    border_enabled: bool,
+    tint_opacity: f64,
+    target_apps: Vec<String>,
+) -> window_skin::WindowSkinState {
+    let next = skin_store.update_config(enabled, border_enabled, tint_opacity, target_apps);
+    let _ = app.emit("formadeck:window-skin-state", &next);
+    next
 }
 
 #[tauri::command]
@@ -269,11 +295,15 @@ async fn uiflow_focus_studio_window(app: tauri::AppHandle) -> Result<(), String>
 pub fn run() {
     let bridge_runtime = bridge::BridgeRuntime::default();
     let setup_runtime = bridge_runtime.clone();
+    let skin_store = window_skin::WindowSkinStore::default();
+    let setup_skin_store = skin_store.clone();
     let result = tauri::Builder::default()
         .manage(overlays::OverlayStateStore::default())
         .manage(bridge_runtime)
+        .manage(skin_store)
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
+            window_skin::spawn_window_skin_tracker(app.handle().clone(), setup_skin_store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -307,6 +337,8 @@ pub fn run() {
             uiflow_set_popout_always_on_top,
             uiflow_set_pet_click_through,
             uiflow_focus_studio_window,
+            uiflow_get_window_skin_state,
+            uiflow_update_window_skin_config,
         ])
         .on_window_event(|window, event| {
             // Minimizing "main" intentionally leaves desktop overlays floating.

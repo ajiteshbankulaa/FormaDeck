@@ -5,6 +5,7 @@ import "./index.css";
 import { EdgeDrawerWindow } from "./overlays/EdgeDrawerWindow";
 import { PetOverlayWindow } from "./overlays/PetOverlayWindow";
 import { PopoutOrchestratorWindow } from "./overlays/PopoutOrchestratorWindow";
+import { WindowSkinOverlayWindow } from "./overlays/WindowSkinOverlayWindow";
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -51,6 +52,9 @@ function Root() {
   }
   if (hash === "#overlay-popout") {
     return <PopoutOrchestratorWindow />;
+  }
+  if (hash === "#overlay-window-skin") {
+    return <WindowSkinOverlayWindow />;
   }
   return <App />;
 }
