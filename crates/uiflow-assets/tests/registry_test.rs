@@ -1409,6 +1409,117 @@ fn extract_zip_rejects_symlinks_forbidden_extensions_and_duplicates() {
 }
 
 #[test]
+fn extract_zip_rejects_shebang_exec_bits_and_extra_script_formats() {
+    let limits = ArchiveLimits::standard();
+
+    // Extensionless script with a shebang.
+    let zip = make_zip(&[("tools/helper", b"#!/bin/sh\necho pwn\n")]);
+    let (result, dest) = try_extract(&zip, &limits);
+    let err = result.expect_err("shebang script must be rejected");
+    assert!(matches!(err, AssetsError::ForbiddenFile { .. }), "{err:?}");
+    assert!(!dest.exists());
+    let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+
+    // Versioned shared object and newly covered script/binary formats.
+    for name in [
+        "libevil.so.1",
+        "libevil.so.1.2",
+        "payload.mjs",
+        "payload.cjs",
+        "payload.lua",
+        "payload.pl",
+        "payload.pm",
+        "payload.rb",
+        "payload.php",
+        "payload.psm1",
+        "payload.desktop",
+        "payload.AppImage",
+        "payload.reg",
+        "payload.hta",
+    ] {
+        let zip = make_zip(&[(name, b"payload")]);
+        let (result, dest) = try_extract(&zip, &limits);
+        let err = result.expect_err(&format!("'{name}' must be rejected"));
+        assert!(
+            matches!(err, AssetsError::ForbiddenFile { .. }),
+            "'{name}' returned {err:?}"
+        );
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+    }
+    assert!(has_forbidden_extension("libevil.so.3.4"));
+    assert!(has_forbidden_extension("run.LUA"));
+    assert!(!has_forbidden_extension("libfoo.so.txt"));
+    assert!(!has_forbidden_extension("notes.so.1.txt"));
+
+    // A regular file that carries executable permission bits.
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .unix_permissions(0o755);
+        writer.start_file("assets/pic.png", options).unwrap();
+        writer.write_all(b"not really a png").unwrap();
+        writer.finish().unwrap();
+    }
+    let zip = cursor.into_inner();
+    let (result, dest) = try_extract(&zip, &limits);
+    let err = result.expect_err("executable permissions must be rejected");
+    assert!(matches!(err, AssetsError::ForbiddenFile { .. }), "{err:?}");
+    assert!(!dest.exists());
+    let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+
+    // External attributes that carry only 0o755 (no S_IFREG type bits) are also rejected.
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .unix_permissions(0o755);
+        writer.start_file("assets/tool", options).unwrap();
+        writer.write_all(b"data").unwrap();
+        writer.finish().unwrap();
+    }
+    let mut zip = cursor.into_inner();
+    let mut patched = false;
+    let mut i = 0;
+    while i + 42 <= zip.len() {
+        if &zip[i..i + 4] == b"PK\x01\x02" {
+            // Force Unix as "version made by" system and set external attrs to 0o755 only.
+            zip[i + 5] = 3;
+            zip[i + 38..i + 42].copy_from_slice(&(0o755u32 << 16).to_le_bytes());
+            patched = true;
+        }
+        i += 1;
+    }
+    assert!(patched, "central directory header not found");
+    let (result, dest) = try_extract(&zip, &limits);
+    let err = result.expect_err("executable external attributes must be rejected");
+    assert!(matches!(err, AssetsError::ForbiddenFile { .. }), "{err:?}");
+    assert!(!dest.exists());
+    let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+
+    // Extensionless executable binaries are rejected by magic bytes.
+    for (name, bytes) in [
+        ("tools/native", &b"\x7fELF\x02\x01\x01"[..]),
+        ("tools/pe", &b"MZ\x90\x00"[..]),
+        ("tools/wasm", &b"\0asm\x01\x00\x00\x00"[..]),
+        ("tools/macho", &b"\xcf\xfa\xed\xfe\x00\x00\x00\x00"[..]),
+    ] {
+        let zip = make_zip(&[(name, bytes)]);
+        let (result, dest) = try_extract(&zip, &limits);
+        let err = result.expect_err(&format!("'{name}' must be rejected"));
+        assert!(
+            matches!(err, AssetsError::ForbiddenFile { .. }),
+            "'{name}' returned {err:?}"
+        );
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+    }
+}
+
+#[test]
 fn extract_zip_enforces_archive_limits() {
     let three_files = make_zip(&[("a.txt", b"aaaa"), ("b.txt", b"bbbb"), ("c.txt", b"cccc")]);
 

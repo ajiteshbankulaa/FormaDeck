@@ -26,7 +26,7 @@ use crate::mcp::resources::{
 };
 use crate::mcp::state::ControlPlane;
 use crate::mcp::tools::{call_tool, tool_definitions};
-use crate::util::random_hex;
+use crate::util::{random_hex, require_loopback_host};
 
 /// Streamable HTTP endpoint path.
 pub const MCP_HTTP_PATH: &str = "/mcp";
@@ -283,6 +283,7 @@ pub fn http_router(server: Arc<McpServer>, token: &str) -> Router {
             require_bearer_auth,
         ))
         .with_state(state)
+        .layer(middleware::from_fn(require_loopback_host))
 }
 
 fn contains_initialize(value: &Value) -> bool {

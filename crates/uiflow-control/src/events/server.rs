@@ -23,6 +23,7 @@ use uiflow_core::{CoreError, CoreResult, Event, EventSeverity};
 
 use crate::util::{
     constant_time_eq, default_token_path, now_rfc3339, parse_rfc3339, parse_severity, random_hex,
+    require_loopback_host,
 };
 
 /// Default loopback listen address for the control-plane API.
@@ -150,7 +151,14 @@ fn write_private_file(path: &Path, content: &str) -> CoreResult<()> {
 }
 
 /// Verify an `Authorization: Bearer <token>` header in constant time.
+///
+/// An empty expected token never authorizes a request, so routers built with a
+/// missing token fail closed instead of accepting `Authorization: Bearer `.
 pub fn bearer_authorized(headers: &HeaderMap, expected: &str) -> bool {
+    let expected = expected.trim();
+    if expected.is_empty() {
+        return false;
+    }
     let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -163,7 +171,11 @@ pub fn bearer_authorized(headers: &HeaderMap, expected: &str) -> bool {
     else {
         return false;
     };
-    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+    constant_time_eq(token.as_bytes(), expected.as_bytes())
 }
 
 /// Standard 401 JSON response for missing/invalid bearer tokens.
@@ -215,6 +227,7 @@ pub fn build_event_router(bus: EventBus, token: &str, max_body_bytes: usize) -> 
     Router::new()
         .route("/health", get(health_handler))
         .merge(protected)
+        .layer(middleware::from_fn(require_loopback_host))
 }
 
 async fn v1_event_handler(State(state): State<EventRouterState>, body: Bytes) -> Response {
@@ -476,5 +489,27 @@ impl EventServerHandle {
         if let Some(join) = self.join.take() {
             let _ = join.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn bearer_authorized_rejects_empty_tokens_and_empty_expected() {
+        let mut empty_bearer = HeaderMap::new();
+        empty_bearer.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert!(!bearer_authorized(&empty_bearer, ""));
+        assert!(!bearer_authorized(&empty_bearer, "   "));
+        assert!(!bearer_authorized(&empty_bearer, "secret-token"));
+
+        let mut valid = HeaderMap::new();
+        valid.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer secret-token"));
+        assert!(bearer_authorized(&valid, "secret-token"));
+        assert!(!bearer_authorized(&valid, ""));
+        assert!(!bearer_authorized(&valid, "   "));
+        assert!(!bearer_authorized(&valid, "other-token"));
     }
 }

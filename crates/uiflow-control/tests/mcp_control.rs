@@ -1237,3 +1237,60 @@ fn swarm_liveness_and_lease_ttl_expire_deterministically() {
         .lease_paths_at("agent-c", &["crates".to_string()], 0, None, base)
         .is_err());
 }
+
+async fn raw_http_status(addr: std::net::SocketAddr, request: &str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect raw HTTP");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write raw HTTP request");
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .expect("read raw HTTP response");
+    let head = String::from_utf8_lossy(&raw);
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("HTTP status code")
+}
+
+#[tokio::test]
+async fn control_router_fails_closed_for_empty_tokens_and_foreign_hosts() {
+    let dir = common::TempDir::new("control-host");
+    let plane = signed_plane(dir.path());
+    let router = build_control_router(plane.clone(), "", "");
+    let server = common::TestServer::start(router).await;
+
+    // An empty configured token must never authenticate an empty "Bearer " header.
+    let mcp = common::request("POST", &server.url("/mcp"), Some(""), b"{}").await;
+    assert_eq!(mcp.status, 401);
+    let admin = common::get_json(&server.url("/v1/escalations/pending"), Some("")).await;
+    assert_eq!(admin.status, 401);
+
+    // A loopback server must reject DNS-rebound requests with a non-loopback Host.
+    let status = raw_http_status(
+        server.addr,
+        "GET /health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 403);
+    let status = raw_http_status(
+        server.addr,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    // Any loopback address in 127.0.0.0/8 is a valid loopback Host.
+    let status = raw_http_status(
+        server.addr,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.2:17777\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    server.shutdown().await;
+}

@@ -1,9 +1,14 @@
 //! Shared local helpers (time formatting, glob matching, HMAC-SHA256, random
 //! tokens, and a minimal loopback-capable HTTP/1.1 client).
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::http::{header, Request, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use chacha20poly1305::aead::{KeyInit, OsRng};
 use chacha20poly1305::ChaCha20Poly1305;
 use sha2::{Digest, Sha256};
@@ -431,6 +436,71 @@ fn parse_http_response(raw: &[u8]) -> CoreResult<HttpResponse> {
     })
 }
 
+/// True when a `Host` header value names a loopback authority.
+///
+/// Accepts `localhost` and any loopback IP address (`127.0.0.0/8`, `[::1]`), with an
+/// optional numeric port.
+pub(crate) fn is_loopback_host(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.ends_with(':') || value.contains(['/', '\\', '@', ' ', '\t']) {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let Some((inside, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            Some(port)
+        };
+        (inside, port)
+    } else if let Some((host, port)) = value.rsplit_once(':') {
+        if host.contains(':') {
+            return false;
+        }
+        (host, Some(port))
+    } else {
+        (value, None)
+    };
+    if let Some(port) = port {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    if value.parse::<axum::http::uri::Authority>().is_err() {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Reject requests whose `Host` header is not a loopback authority (DNS-rebinding
+/// defense for the loopback control plane). Missing `Host` headers are left to the
+/// HTTP layer to reject on HTTP/1.1.
+pub(crate) async fn require_loopback_host(
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if let Some(host) = request.headers().get(header::HOST) {
+        let allowed = host.to_str().map(is_loopback_host).unwrap_or(false);
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "forbidden_host",
+                    "message": "Host header must name a loopback address"
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
+}
+
 /// Send a plain-HTTP request to a `http://` URL with a hard timeout.
 pub async fn http_request(
     method: &str,
@@ -472,5 +542,39 @@ pub async fn http_request(
     match tokio::time::timeout(timeout.max(Duration::from_millis(1)), fut).await {
         Ok(result) => result,
         Err(_) => Err(CoreError::Internal(format!("HTTP request to {url} timed out"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_validation_accepts_full_loopback_range() {
+        for ok in [
+            "127.0.0.1:17777",
+            "127.0.0.2:17777",
+            "127.255.255.254",
+            "localhost:17777",
+            "LOCALHOST",
+            "[::1]:17777",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(ok), "{ok} should be allowed");
+        }
+        for bad in [
+            "evil.example",
+            "evil.example:17777",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example:80",
+            "evil.example@localhost",
+            "localhost:abc",
+            "localhost:",
+            "[::2]:17777",
+            "10.0.0.1:17777",
+            "",
+        ] {
+            assert!(!is_loopback_host(bad), "{bad} should be rejected");
+        }
     }
 }

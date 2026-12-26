@@ -214,6 +214,21 @@ fn pack_loader_rejects_tampered_and_unsafe_packs() {
         Err(AssetsError::ForbiddenFile { .. })
     ));
 
+    // Extensionless executable binaries and shebang scripts are rejected by content.
+    let dir = copy_pack("anime-sakura", "forbidden-magic");
+    fs::create_dir_all(dir.join("helpers")).unwrap();
+    fs::write(dir.join("helpers/native"), b"\x7fELF\x02\x01\x01\x00").unwrap();
+    assert!(matches!(
+        StarterPack::load_dir(&dir),
+        Err(AssetsError::ForbiddenFile { .. })
+    ));
+    let dir = copy_pack("anime-sakura", "forbidden-shebang");
+    fs::write(dir.join("helpers"), b"#!/bin/sh\necho hi\n").unwrap();
+    assert!(matches!(
+        StarterPack::load_dir(&dir),
+        Err(AssetsError::ForbiddenFile { .. })
+    ));
+
     // Tampered avatar bytes no longer match integrity.sha256.
     let dir = copy_pack("anime-sakura", "tampered-sheet");
     let sheet_path = dir.join("avatars/sakura/spritesheet.png");

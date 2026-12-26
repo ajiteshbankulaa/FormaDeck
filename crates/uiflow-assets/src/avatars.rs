@@ -1,13 +1,15 @@
 //! Avatar Model Hub catalog and manifest integrity helpers.
 
-use std::fs;
 use std::path::Path;
 
 use uiflow_core::{sha256_hex, AvatarManifest};
 
 use crate::error::{AssetsError, AssetsResult};
+use crate::importers::media::MAX_PACK_BYTES;
 use crate::model::primary_avatar_asset_path;
-use crate::pack::{list_pack_dirs, read_manifest_file, bundled_packs_dir, PACK_AVATAR_FILE};
+use crate::pack::{
+    bundled_packs_dir, list_pack_dirs, read_bounded_file, read_manifest_file, PACK_AVATAR_FILE,
+};
 use crate::paths::resolve_under;
 use crate::validate::validate_avatar_manifest;
 
@@ -84,12 +86,8 @@ impl AvatarCatalog {
 pub fn verify_avatar_integrity(avatar: &AvatarManifest, asset_root: &Path) -> AssetsResult<()> {
     let primary = primary_avatar_asset_path(&avatar.format);
     let path = resolve_under(asset_root, primary)?;
-    let bytes = fs::read(&path).map_err(|e| {
-        AssetsError::NotFound(format!(
-            "primary asset '{primary}' for avatar '{}' cannot be read: {e}",
-            avatar.id
-        ))
-    })?;
+    let description = format!("primary asset '{primary}' for avatar '{}'", avatar.id);
+    let bytes = read_bounded_file(&path, MAX_PACK_BYTES, &description)?;
     let actual = sha256_hex(&bytes);
     if actual != avatar.integrity.sha256 {
         return Err(AssetsError::DigestMismatch {
