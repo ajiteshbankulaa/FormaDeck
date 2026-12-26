@@ -9,9 +9,86 @@
       content="FormaDeck Studio — theming, Avatar Model Hub, skills, and multi-agent control surface."
     />
     <title>FormaDeck Studio</title>
+    <script>
+      if (window.location.hash.startsWith("#overlay-")) {
+        document.documentElement.classList.add("overlay-transparent");
+      }
+    </script>
+    <style>
+      html:not(.overlay-transparent) body {
+        margin: 0;
+        background: #0b0d11;
+        color: #e6edf3;
+      }
+      html.overlay-transparent #fd-boot-splash {
+        display: none;
+      }
+      #fd-boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        background:
+          radial-gradient(900px 480px at 50% -10%, rgba(124, 140, 255, 0.14), transparent 62%),
+          #0b0d11;
+        font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+        color: #e6edf3;
+        user-select: none;
+      }
+      .fd-boot-logo {
+        filter: drop-shadow(0 8px 24px rgba(124, 140, 255, 0.4));
+        animation: fd-boot-pulse 2.2s ease-in-out infinite;
+      }
+      .fd-boot-title {
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .fd-boot-sub {
+        margin-top: -8px;
+        font-size: 12px;
+        color: #8b95a7;
+      }
+      .fd-boot-track {
+        width: 180px;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+      .fd-boot-bar {
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #7c8cff, #5eead4);
+        animation: fd-boot-slide 1.15s ease-in-out infinite;
+      }
+      @keyframes fd-boot-slide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(240%); }
+      }
+      @keyframes fd-boot-pulse {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-3px); }
+      }
+    </style>
   </head>
   <body class="bg-ink-950 text-fg antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div id="fd-boot-splash" aria-label="Loading FormaDeck Studio">
+        <svg class="fd-boot-logo" width="44" height="44" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <path d="M18 27L6 20.5L10.5 18L18 22L25.5 18L30 20.5L18 27Z" fill="#7c8cff" fill-opacity="0.45" />
+          <path d="M18 21L6 14.5L10.5 12L18 16L25.5 12L30 14.5L18 21Z" fill="#7c8cff" fill-opacity="0.78" />
+          <path d="M18 15L6 8.5L18 2L30 8.5L18 15Z" stroke="#a5b0ff" stroke-width="1.5" fill="#7c8cff" fill-opacity="0.22" />
+        </svg>
+        <div class="fd-boot-title">FormaDeck Studio</div>
+        <div class="fd-boot-sub">Loading workspace &amp; dev tools…</div>
+        <div class="fd-boot-track"><div class="fd-boot-bar"></div></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

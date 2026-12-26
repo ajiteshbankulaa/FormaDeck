@@ -538,17 +538,31 @@ pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
     let loaded_packs = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
     let packs = loaded_packs.iter().map(pack_manifest_to_json).collect();
 
-    let running = detect_running_process_names();
-    let docker_installed = command_exists("docker");
-    let git_installed = command_exists("git");
-    let gh_installed = command_exists("gh");
-    let lazygit_installed = command_exists("lazygit");
-    let git_info = query_git_status();
-    let docker_containers = if docker_installed {
-        query_docker_containers()
-    } else {
-        Vec::new()
-    };
+    let (running, docker_installed, git_installed, gh_installed, lazygit_installed, git_info, docker_containers) =
+        tauri::async_runtime::spawn_blocking(|| {
+            let running = detect_running_process_names();
+            let docker_installed = command_exists("docker");
+            let git_installed = command_exists("git");
+            let gh_installed = command_exists("gh");
+            let lazygit_installed = command_exists("lazygit");
+            let git_info = query_git_status();
+            let docker_containers = if docker_installed && running.contains("Docker") {
+                query_docker_containers()
+            } else {
+                Vec::new()
+            };
+            (
+                running,
+                docker_installed,
+                git_installed,
+                gh_installed,
+                lazygit_installed,
+                git_info,
+                docker_containers,
+            )
+        })
+        .await
+        .map_err(|err| format!("Telemetry scan failed: {err}"))?;
 
     let extended_tools = vec![
         ExtendedToolInfo {
@@ -623,11 +637,13 @@ pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
 /// Live running dev apps, Docker containers, and Git status for the Edge Drawer & Companion.
 pub fn live_activity() -> LiveActivitySnapshot {
     let running_apps: Vec<String> = detect_running_process_names().into_iter().collect();
-    let docker_containers = if find_binary_on_path(&["docker"]).is_some() {
-        query_docker_containers()
-    } else {
-        Vec::new()
-    };
+    let docker_containers =
+        if find_binary_on_path(&["docker"]).is_some() && running_apps.iter().any(|a| a == "Docker")
+        {
+            query_docker_containers()
+        } else {
+            Vec::new()
+        };
     let git = query_git_status();
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
