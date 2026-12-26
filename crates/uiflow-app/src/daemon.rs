@@ -53,7 +53,7 @@ pub struct OverlayBridge {
     handle: Option<uiflow_overlay::OverlayHandle>,
 }
 
-/// Alias kept for handoff/API symmetry.
+/// Alias kept for API symmetry.
 pub type DaemonOverlay = OverlayBridge;
 
 impl OverlayBridge {

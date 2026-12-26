@@ -455,8 +455,8 @@ export const SEED_LEASES: PathLease[] = [
   {
     id: "lease-9b02f6c1",
     agentId: "opencode",
-    paths: ["docs/handoffs/H.md"],
-    reason: "Update Studio handoff",
+    paths: ["apps/uiflow-studio/README.md"],
+    reason: "Update Studio documentation",
     ttlSecs: 210,
     initialTtlSecs: 300,
   },

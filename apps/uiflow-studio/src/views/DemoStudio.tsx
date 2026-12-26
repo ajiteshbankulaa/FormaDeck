@@ -1019,7 +1019,7 @@ export function DemoStudio() {
               <div className="flex items-center gap-3">
                 <span className="flex items-center gap-1 text-muted">
                   <Icon name="branch" className="h-3 w-3" />
-                  feat/w2-studio
+                  main
                 </span>
                 <span>0 errors</span>
                 <span>0 warnings</span>

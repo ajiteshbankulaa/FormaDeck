@@ -64,7 +64,7 @@ function BrandMark() {
             v0.1
           </span>
         </div>
-        <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-faint">Agent H · W2 workspace</div>
+        <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-faint">Workspace control</div>
       </div>
     </div>
   );
