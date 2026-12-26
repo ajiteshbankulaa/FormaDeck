@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AvatarGlyph } from "../components/FloatingCompanion";
-import { focusStudioWindow, getOverlayState, type OverlaySyncPayload } from "../lib/daemon";
+import { fetchLiveActivity, focusStudioWindow, getOverlayState, type OverlaySyncPayload } from "../lib/daemon";
 import type { AvatarOption, AvatarState } from "../lib/types";
 
 const STATE_DOT: Record<AvatarState, string> = {
@@ -89,6 +89,48 @@ export function PetOverlayWindow() {
       active = false;
       unlistenState?.();
       unlistenEvent?.();
+    };
+  }, []);
+
+  // Poll live Antigravity/Codex sessions, running terminal builds, and approvals so
+  // the desktop companion reflects real work even without explicit hook events.
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const live = await fetchLiveActivity();
+      if (!active || !live) return;
+      if (live.pendingEscalations.length > 0) {
+        setData((prev) => ({
+          ...prev,
+          state: "waiting_approval",
+          statusText: `${live.pendingEscalations.length} approval waiting`,
+        }));
+        return;
+      }
+      const activeSession = live.agentSessions.find((s) => s.status === "active");
+      if (activeSession) {
+        setData((prev) => ({
+          ...prev,
+          state: "working",
+          statusText: `${activeSession.source} · ${activeSession.summary}`,
+        }));
+        return;
+      }
+      const task = live.terminalTasks[0];
+      if (task) {
+        setData((prev) => ({
+          ...prev,
+          state: "working",
+          statusText: `${task.name} · ${task.commandLine}`,
+        }));
+        return;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
     };
   }, []);
 

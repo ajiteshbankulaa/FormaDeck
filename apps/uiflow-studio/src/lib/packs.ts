@@ -741,6 +741,47 @@ export function createInitialState(): StudioState {
         opencode: true,
       },
       behaviors: INITIAL_BEHAVIORS.map((b) => ({ ...b })),
+      ...(() => {
+        const defaults = {
+          edgeStyle: "minimal" as "minimal" | "glass" | "strip",
+          edgeWidth: 360,
+          edgeExpandMode: "hover" as "hover" | "click",
+          edgeModules: {
+            approvals: true,
+            antigravity: true,
+            terminals: true,
+            agents: true,
+            docker: true,
+            git: true,
+            commandBar: true,
+            notifications: true,
+          },
+        };
+        try {
+          const raw = window.localStorage.getItem("formadeck.edgePrefs");
+          if (!raw) return defaults;
+          const parsed = JSON.parse(raw) as Partial<typeof defaults>;
+          return {
+            edgeStyle:
+              parsed.edgeStyle === "minimal" ||
+              parsed.edgeStyle === "glass" ||
+              parsed.edgeStyle === "strip"
+                ? parsed.edgeStyle
+                : defaults.edgeStyle,
+            edgeWidth:
+              typeof parsed.edgeWidth === "number"
+                ? Math.max(280, Math.min(520, parsed.edgeWidth))
+                : defaults.edgeWidth,
+            edgeExpandMode:
+              parsed.edgeExpandMode === "click" || parsed.edgeExpandMode === "hover"
+                ? parsed.edgeExpandMode
+                : defaults.edgeExpandMode,
+            edgeModules: { ...defaults.edgeModules, ...(parsed.edgeModules ?? {}) },
+          };
+        } catch {
+          return defaults;
+        }
+      })(),
     },
     notifications: INITIAL_NOTIFICATIONS.map((n) => ({ ...n })),
     escalations: INITIAL_ESCALATIONS.map((e) => ({ ...e })),

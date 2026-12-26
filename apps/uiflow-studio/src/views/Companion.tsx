@@ -394,6 +394,96 @@ export function CompanionView() {
         </Panel>
       </div>
 
+      {/* Edge Drawer Customization */}
+      <Panel className="space-y-4 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <Eyebrow>Edge Monitor Style &amp; Modules</Eyebrow>
+            <p className="mt-1 text-xs text-muted">
+              Switch the collapsed handle aesthetic and pick exactly what shows up in your side monitor.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Segmented<"minimal" | "glass" | "strip">
+              ariaLabel="Edge drawer handle style"
+              value={companion.edgeStyle}
+              onChange={(edgeStyle) =>
+                dispatch({ type: "patchCompanion", patch: { edgeStyle } })
+              }
+              options={[
+                { value: "minimal", label: "Hairline" },
+                { value: "glass", label: "Frosted" },
+                { value: "strip", label: "Strip" },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-3">
+            <Slider
+              label="Drawer width"
+              value={companion.edgeWidth}
+              min={300}
+              max={460}
+              display={`${companion.edgeWidth}px`}
+              onChange={(edgeWidth) =>
+                dispatch({ type: "patchCompanion", patch: { edgeWidth } })
+              }
+            />
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-muted">Expand trigger</span>
+              <Segmented<"hover" | "click">
+                ariaLabel="Edge drawer expand trigger"
+                value={companion.edgeExpandMode}
+                onChange={(edgeExpandMode) =>
+                  dispatch({ type: "patchCompanion", patch: { edgeExpandMode } })
+                }
+                options={[
+                  { value: "hover", label: "On Hover" },
+                  { value: "click", label: "On Click" },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+            {(
+              [
+                ["approvals", "Approvals & replies"],
+                ["antigravity", "Antigravity sessions"],
+                ["terminals", "Terminals & builds"],
+                ["agents", "Codex / Gemini / agents"],
+                ["docker", "Docker controls"],
+                ["git", "Git branch & fetch"],
+                ["notifications", "Live event feed"],
+                ["commandBar", "Command / agent bar"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex cursor-pointer items-center gap-2 text-muted hover:text-fg">
+                <input
+                  type="checkbox"
+                  checked={companion.edgeModules[key]}
+                  onChange={() =>
+                    dispatch({
+                      type: "patchCompanion",
+                      patch: {
+                        edgeModules: {
+                          ...companion.edgeModules,
+                          [key]: !companion.edgeModules[key],
+                        },
+                      },
+                    })
+                  }
+                  className="accent-[var(--fd-accent)]"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </Panel>
+
       {/* Customizable Companion Behaviors */}
       <Panel className="space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

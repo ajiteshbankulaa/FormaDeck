@@ -86,4 +86,22 @@ describe("studioReducer", () => {
     expect(state.companion.state).toBe("working");
     expect(state.notifications[0]?.message).toContain("Approved:");
   });
+
+  it("customizes edge drawer style, width, trigger, and visible modules", () => {
+    let state = createInitialState();
+    state = studioReducer(state, {
+      type: "patchCompanion",
+      patch: {
+        edgeStyle: "strip",
+        edgeWidth: 420,
+        edgeExpandMode: "click",
+        edgeModules: { ...state.companion.edgeModules, docker: false },
+      },
+    });
+    expect(state.companion.edgeStyle).toBe("strip");
+    expect(state.companion.edgeWidth).toBe(420);
+    expect(state.companion.edgeExpandMode).toBe("click");
+    expect(state.companion.edgeModules.docker).toBe(false);
+    expect(state.companion.edgeModules.antigravity).toBe(true);
+  });
 });

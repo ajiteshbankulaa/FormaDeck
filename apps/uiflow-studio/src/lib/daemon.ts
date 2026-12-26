@@ -152,10 +152,46 @@ export interface NativeUndoReport {
   agent_restored: string[];
 }
 
+export interface LiveTerminalTask {
+  pid: number;
+  name: string;
+  commandLine: string;
+  elapsedSecs: number;
+}
+
+export interface LiveAgentSession {
+  source: string;
+  sessionId: string;
+  workspace: string;
+  status: string;
+  summary: string;
+  updatedSecsAgo: number;
+}
+
+export interface LiveHookEvent {
+  id: string;
+  source: string;
+  kind: string;
+  summary: string;
+  timestamp: string;
+}
+
+export interface QuickCommandResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+}
+
 export interface LiveActivitySnapshot {
   runningApps: string[];
-  dockerContainers: Array<{ name: string; status: string; image: string }>;
+  terminalTasks: LiveTerminalTask[];
+  agentSessions: LiveAgentSession[];
+  dockerContainers: Array<{ name: string; status: string; image: string; running: boolean }>;
   git: { branch: string; changedFiles: number; root: string } | null;
+  recentEvents: LiveHookEvent[];
+  pendingEscalations: unknown[];
   checkedAt: string;
 }
 
@@ -175,6 +211,19 @@ export interface OverlaySyncPayload {
   opacity: number;
   clickThrough: boolean;
   aesthetic: string;
+  edgeStyle?: "minimal" | "glass" | "strip";
+  edgeWidth?: number;
+  edgeExpandMode?: "hover" | "click";
+  edgeModules?: {
+    approvals: boolean;
+    antigravity: boolean;
+    terminals: boolean;
+    agents: boolean;
+    docker: boolean;
+    git: boolean;
+    commandBar: boolean;
+    notifications: boolean;
+  };
 }
 
 function toCustomPackInput(pack: ThemePack) {
@@ -327,5 +376,55 @@ export async function focusStudioWindow(): Promise<void> {
     await invoke("uiflow_focus_studio_window");
   } catch {
     // ignore
+  }
+}
+
+export async function runQuickCommand(
+  command: string,
+  target: "shell" | "codex" | "gemini" = "shell",
+  cwd?: string,
+): Promise<{ ok: true; result: QuickCommandResult } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to execute commands." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const result = await invoke<QuickCommandResult>("uiflow_run_quick_command", {
+      command,
+      target,
+      cwd: cwd ?? null,
+    });
+    return { ok: true, result };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Command failed.") };
+  }
+}
+
+export async function runDockerAction(
+  container: string,
+  action: "start" | "stop" | "restart",
+): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required for Docker controls." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("uiflow_docker_action", { container, action });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Docker action failed.") };
+  }
+}
+
+export async function focusAppWindow(appName: string): Promise<ResolveResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to focus windows." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("uiflow_focus_app", { appName });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Could not focus app.") };
   }
 }

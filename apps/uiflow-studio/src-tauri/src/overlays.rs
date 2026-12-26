@@ -27,9 +27,38 @@ impl OverlayStateStore {
     }
 }
 
-const DRAWER_COLLAPSED_WIDTH: f64 = 38.0;
-const DRAWER_EXPANDED_WIDTH: f64 = 356.0;
-const DRAWER_HEIGHT: f64 = 520.0;
+const DRAWER_COLLAPSED_WIDTH: f64 = 24.0;
+const DRAWER_STRIP_WIDTH: f64 = 38.0;
+const DRAWER_EXPANDED_WIDTH: f64 = 360.0;
+const DRAWER_HEIGHT: f64 = 580.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeModulesConfig {
+    pub approvals: bool,
+    pub antigravity: bool,
+    pub terminals: bool,
+    pub agents: bool,
+    pub docker: bool,
+    pub git: bool,
+    pub command_bar: bool,
+    pub notifications: bool,
+}
+
+impl Default for EdgeModulesConfig {
+    fn default() -> Self {
+        Self {
+            approvals: true,
+            antigravity: true,
+            terminals: true,
+            agents: true,
+            docker: true,
+            git: true,
+            command_bar: true,
+            notifications: true,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +78,14 @@ pub struct OverlaySyncPayload {
     pub opacity: f64,
     pub click_through: bool,
     pub aesthetic: String,
+    #[serde(default)]
+    pub edge_style: Option<String>,
+    #[serde(default)]
+    pub edge_width: Option<f64>,
+    #[serde(default)]
+    pub edge_expand_mode: Option<String>,
+    #[serde(default)]
+    pub edge_modules: Option<EdgeModulesConfig>,
 }
 
 fn pet_window_size(avatar_size: f64) -> (f64, f64) {
@@ -216,14 +253,28 @@ pub fn sync_overlays(
 }
 
 /// Expand or collapse the right-edge drawer while keeping its right edge flush to the screen.
-pub fn set_edge_drawer_expanded(app: &AppHandle, expanded: bool) -> Result<(), String> {
+pub fn set_edge_drawer_expanded(
+    app: &AppHandle,
+    store: &OverlayStateStore,
+    expanded: bool,
+) -> Result<(), String> {
     let Some(win) = app.get_webview_window(DRAWER_LABEL) else {
         return Ok(());
     };
+    let cfg = store.get();
+    let collapsed_w = match cfg.as_ref().and_then(|c| c.edge_style.as_deref()) {
+        Some("strip") => DRAWER_STRIP_WIDTH,
+        _ => DRAWER_COLLAPSED_WIDTH,
+    };
+    let expanded_w = cfg
+        .as_ref()
+        .and_then(|c| c.edge_width)
+        .unwrap_or(DRAWER_EXPANDED_WIDTH)
+        .clamp(280.0, 520.0);
     let width = if expanded {
-        DRAWER_EXPANDED_WIDTH
+        expanded_w + collapsed_w
     } else {
-        DRAWER_COLLAPSED_WIDTH
+        collapsed_w
     };
     win.set_size(LogicalSize::new(width, DRAWER_HEIGHT))
         .map_err(|err| format!("Failed resizing edge drawer: {err}"))?;

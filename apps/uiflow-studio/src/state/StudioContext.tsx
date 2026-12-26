@@ -141,7 +141,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       opacity: state.companion.opacity,
       clickThrough: state.companion.clickThrough,
       aesthetic: state.aesthetic,
+      edgeStyle: state.companion.edgeStyle,
+      edgeWidth: state.companion.edgeWidth,
+      edgeExpandMode: state.companion.edgeExpandMode,
+      edgeModules: state.companion.edgeModules,
     });
+    try {
+      window.localStorage.setItem(
+        "formadeck.edgePrefs",
+        JSON.stringify({
+          edgeStyle: state.companion.edgeStyle,
+          edgeWidth: state.companion.edgeWidth,
+          edgeExpandMode: state.companion.edgeExpandMode,
+          edgeModules: state.companion.edgeModules,
+        }),
+      );
+    } catch {
+      // ignore storage errors
+    }
   }, [state.companion, state.avatars, state.aesthetic]);
 
   const applyPackReal = useCallback(

@@ -23,10 +23,14 @@ async fn uiflow_ipc_snapshot() -> daemon::DaemonSnapshot {
 
 #[tauri::command]
 async fn uiflow_resolve_escalation(
+    runtime: tauri::State<'_, bridge::BridgeRuntime>,
     request_id: String,
     approved: bool,
     note: Option<String>,
 ) -> Result<Value, String> {
+    if let Some(res) = runtime.resolve_embedded_escalation(&request_id, approved, note.clone()) {
+        return res;
+    }
     match tauri::async_runtime::spawn_blocking(move || {
         daemon::resolve_escalation(&request_id, approved, note.as_deref())
     })
@@ -71,10 +75,38 @@ async fn uiflow_reset_tool(tool_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn uiflow_live_activity() -> Result<bridge::LiveActivitySnapshot, String> {
-    tauri::async_runtime::spawn_blocking(bridge::live_activity)
+async fn uiflow_live_activity(
+    runtime: tauri::State<'_, bridge::BridgeRuntime>,
+) -> Result<bridge::LiveActivitySnapshot, String> {
+    let rt = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bridge::live_activity(&rt))
         .await
         .map_err(|err| format!("Live activity task failed: {err}"))
+}
+
+#[tauri::command]
+async fn uiflow_run_quick_command(
+    command: String,
+    target: Option<String>,
+    cwd: Option<String>,
+) -> Result<bridge::QuickCommandResult, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::run_quick_command(command, target, cwd))
+        .await
+        .map_err(|err| format!("Command task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_docker_action(container: String, action: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::docker_action(container, action))
+        .await
+        .map_err(|err| format!("Docker task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_focus_app(app_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bridge::focus_app(app_name))
+        .await
+        .map_err(|err| format!("Focus task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -96,9 +128,10 @@ fn uiflow_get_overlay_state(
 #[tauri::command]
 async fn uiflow_set_edge_drawer_expanded(
     app: tauri::AppHandle,
+    store: tauri::State<'_, overlays::OverlayStateStore>,
     expanded: bool,
 ) -> Result<(), String> {
-    overlays::set_edge_drawer_expanded(&app, expanded)
+    overlays::set_edge_drawer_expanded(&app, &store, expanded)
 }
 
 #[tauri::command]
@@ -112,10 +145,13 @@ async fn uiflow_focus_studio_window(app: tauri::AppHandle) -> Result<(), String>
 }
 
 pub fn run() {
+    let bridge_runtime = bridge::BridgeRuntime::default();
+    let setup_runtime = bridge_runtime.clone();
     let result = tauri::Builder::default()
         .manage(overlays::OverlayStateStore::default())
-        .setup(|app| {
-            bridge::spawn_embedded_event_bridge(app.handle().clone());
+        .manage(bridge_runtime)
+        .setup(move |app| {
+            bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -127,6 +163,9 @@ pub fn run() {
             uiflow_undo_apply,
             uiflow_reset_tool,
             uiflow_live_activity,
+            uiflow_run_quick_command,
+            uiflow_docker_action,
+            uiflow_focus_app,
             uiflow_sync_overlays,
             uiflow_get_overlay_state,
             uiflow_set_edge_drawer_expanded,

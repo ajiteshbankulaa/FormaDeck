@@ -24,6 +24,21 @@ export type CompanionCorner = "bottom-right" | "bottom-left" | "top-right" | "to
 
 export type CompanionPreset = "character" | "drawer" | "both" | "off";
 
+export type EdgeDrawerStyle = "minimal" | "glass" | "strip";
+
+export type EdgeExpandMode = "hover" | "click";
+
+export interface EdgeModulesConfig {
+  approvals: boolean;
+  antigravity: boolean;
+  terminals: boolean;
+  agents: boolean;
+  docker: boolean;
+  git: boolean;
+  commandBar: boolean;
+  notifications: boolean;
+}
+
 export type AvatarState =
   | "idle"
   | "thinking"
@@ -178,6 +193,10 @@ export interface CompanionConfig {
   clickThrough: boolean;
   sources: Record<SourceKey, boolean>;
   behaviors: CompanionBehavior[];
+  edgeStyle: EdgeDrawerStyle;
+  edgeWidth: number;
+  edgeExpandMode: EdgeExpandMode;
+  edgeModules: EdgeModulesConfig;
 }
 
 export interface ToastMessage {
