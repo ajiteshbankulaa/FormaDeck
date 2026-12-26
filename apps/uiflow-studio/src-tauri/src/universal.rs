@@ -88,7 +88,7 @@ fn app_data_dir(home: &Path) -> PathBuf {
 fn hex6(raw: &str) -> String {
     let s = raw.trim().trim_start_matches('#');
     if s.len() >= 6 {
-        format!("#{}", &s[..6].to_lowercase())
+        format!("#{}", s[..6].to_lowercase())
     } else if s.len() == 3 {
         let mut out = String::from("#");
         for ch in s.chars() {
@@ -901,7 +901,163 @@ pub fn apply_universal_targets(
         }
     }
 
+    // 13. Auto-enable FormaDeck UI Theme Plugin in Antigravity's ~/.gemini/config/config.json
+    // so Antigravity actually loads ~/.gemini/config/plugins/formadeck-theme/.
+    if should_apply("editor.antigravity", filter) {
+        let ag_cfg = home.join(".gemini").join("config").join("config.json");
+        if ag_cfg.is_file() {
+            if let Ok(true) = enable_antigravity_theme_plugin_in_config(&ag_cfg) {
+                summary.files_written.push(ag_cfg.display().to_string());
+            }
+        }
+        // 14. Sync standalone Antigravity IDE settings.json (%APPDATA%/Antigravity IDE/User/settings.json)
+        if let Some(ag_ide_settings) = antigravity_ide_settings_path(&appdata) {
+            if ag_ide_settings.is_file() {
+                if let Ok(true) = sync_antigravity_ide_settings(&ag_ide_settings, theme) {
+                    summary.files_written.push(ag_ide_settings.display().to_string());
+                }
+            }
+        }
+    }
+
     summary
+}
+
+fn antigravity_ide_settings_path(appdata: &Path) -> Option<PathBuf> {
+    let p = appdata.join("Antigravity IDE").join("User").join("settings.json");
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// Enable `"formadeck-theme": { "enabled": true }` in `~/.gemini/config/config.json`
+/// without disturbing any other plugin, sidecar, or user setting.
+pub fn enable_antigravity_theme_plugin_in_config(config_path: &Path) -> Result<bool, String> {
+    if !config_path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(config_path)
+        .map_err(|e| format!("Failed reading {}: {e}", config_path.display()))?;
+    let mut doc: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed parsing {}: {e}", config_path.display()))?;
+    let Some(root) = doc.as_object_mut() else {
+        return Err("Antigravity config.json root must be a JSON object.".to_string());
+    };
+    let plugins_entry = root.entry("plugins").or_insert_with(|| json!({}));
+    let Some(plugins) = plugins_entry.as_object_mut() else {
+        return Err("Antigravity config.json 'plugins' field must be an object.".to_string());
+    };
+    let already_enabled = plugins
+        .get("formadeck-theme")
+        .and_then(|v| v.get("enabled"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if already_enabled {
+        return Ok(false);
+    }
+    let entry = plugins
+        .entry("formadeck-theme")
+        .or_insert_with(|| json!({}));
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("enabled".into(), json!(true));
+    } else {
+        *entry = json!({ "enabled": true });
+    }
+    let pretty = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("Failed serializing config.json: {e}"))?
+        + "\n";
+    write_file_if_changed(config_path, &pretty)
+}
+
+/// Apply live `workbench.colorCustomizations` and font settings to standalone
+/// Antigravity IDE (`%APPDATA%/Antigravity IDE/User/settings.json`).
+pub fn sync_antigravity_ide_settings(
+    settings_path: &Path,
+    theme: &ThemeManifest,
+) -> Result<bool, String> {
+    let raw = fs::read_to_string(settings_path).unwrap_or_else(|_| "{}".to_string());
+    let mut doc: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    let Some(obj) = doc.as_object_mut() else {
+        return Err("Antigravity IDE settings.json root must be an object.".to_string());
+    };
+    let t = &theme.tokens;
+    let bg = hex6(&t.background);
+    let surface = hex6(&t.surface);
+    let elevated = hex6(&t.surface_elevated);
+    let fg = hex6(&t.foreground);
+    let muted = hex6(&t.muted_foreground);
+    let border = hex6(&t.border);
+    let accent = hex6(&t.accent);
+    let accent_fg = hex6(&t.accent_foreground);
+    let selection = format!("{}33", hex6(&t.info));
+
+    let colors = json!({
+        "activityBar.background": surface,
+        "activityBar.foreground": fg,
+        "activityBarBadge.background": accent,
+        "activityBarBadge.foreground": accent_fg,
+        "button.background": accent,
+        "button.foreground": accent_fg,
+        "editor.background": bg,
+        "editor.foreground": fg,
+        "editor.lineHighlightBackground": surface,
+        "editor.selectionBackground": selection,
+        "editorCursor.foreground": accent,
+        "editorGutter.background": bg,
+        "focusBorder": accent,
+        "panel.background": surface,
+        "panel.border": border,
+        "sideBar.background": surface,
+        "sideBar.border": border,
+        "sideBar.foreground": fg,
+        "statusBar.background": elevated,
+        "statusBar.foreground": fg,
+        "tab.activeBackground": bg,
+        "tab.activeBorderTop": accent,
+        "tab.activeForeground": fg,
+        "tab.inactiveBackground": surface,
+        "tab.inactiveForeground": muted,
+        "terminal.background": bg,
+        "terminal.foreground": fg,
+        "titleBar.activeBackground": surface,
+        "titleBar.activeForeground": fg
+    });
+    obj.insert("workbench.colorCustomizations".into(), colors);
+    obj.insert(
+        "editor.fontFamily".into(),
+        json!(format!("\"{}\", monospace", theme.typography.mono_family)),
+    );
+    obj.insert("editor.fontSize".into(), json!(theme.typography.mono_size_px));
+    obj.insert("editor.lineHeight".into(), json!(theme.typography.line_height));
+
+    let pretty = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("Failed serializing Antigravity IDE settings: {e}"))?
+        + "\n";
+    write_file_if_changed(settings_path, &pretty)
+}
+
+/// Remove FormaDeck's `workbench.colorCustomizations` from standalone Antigravity IDE settings.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn reset_antigravity_ide_settings(settings_path: &Path) -> Result<bool, String> {
+    if !settings_path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(settings_path)
+        .map_err(|e| format!("Failed reading {}: {e}", settings_path.display()))?;
+    let mut doc: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed parsing {}: {e}", settings_path.display()))?;
+    let Some(obj) = doc.as_object_mut() else {
+        return Ok(false);
+    };
+    if obj.remove("workbench.colorCustomizations").is_none() {
+        return Ok(false);
+    }
+    let pretty = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("Failed serializing Antigravity IDE settings: {e}"))?
+        + "\n";
+    write_file_if_changed(settings_path, &pretty)
 }
 
 /// Reset a single universal target cleanly (removes only FormaDeck marker blocks/files).
@@ -1031,5 +1187,51 @@ mod tests {
         let css = obsidian_snippet_css(&dark);
         assert!(css.contains(".theme-dark"));
         assert!(css.contains("--interactive-accent:"));
+    }
+
+    #[test]
+    fn antigravity_config_enables_formadeck_theme_plugin_preserving_others() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("fd-ag-cfg-{stamp}.json"));
+        let initial = json!({
+            "plugins": {
+                "firebase": { "enabled": true }
+            },
+            "userSettings": { "remoteControlEnabled": true }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+        assert!(enable_antigravity_theme_plugin_in_config(&path).unwrap());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after.pointer("/plugins/firebase/enabled"), Some(&json!(true)));
+        assert_eq!(after.pointer("/plugins/formadeck-theme/enabled"), Some(&json!(true)));
+        assert_eq!(
+            after.pointer("/userSettings/remoteControlEnabled"),
+            Some(&json!(true))
+        );
+
+        // Idempotent second call.
+        assert!(!enable_antigravity_theme_plugin_in_config(&path).unwrap());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn antigravity_ide_settings_applies_and_resets_live_colors() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("fd-ag-ide-{stamp}.json"));
+        fs::write(&path, "{\n  \"python.languageServer\": \"Default\"\n}\n").unwrap();
+
+        let theme = sample_theme(false);
+        assert!(sync_antigravity_ide_settings(&path, &theme).unwrap());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after.get("python.languageServer"), Some(&json!("Default")));
+        assert!(after.pointer("/workbench.colorCustomizations/editor.background").is_some());
+        assert!(after.get("editor.fontFamily").is_some());
+
+        assert!(reset_antigravity_ide_settings(&path).unwrap());
+        let reset: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(reset.get("python.languageServer"), Some(&json!("Default")));
+        assert!(reset.get("workbench.colorCustomizations").is_none());
+        let _ = fs::remove_file(&path);
     }
 }

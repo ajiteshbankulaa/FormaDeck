@@ -150,6 +150,11 @@ export function SettingsModal() {
                       {tool.configPath}
                       {tool.statusDetail ? ` · ${tool.statusDetail}` : ""}
                     </div>
+                    {tool.id === "editor.antigravity" ? (
+                      <div className="mt-0.5 pl-0.5 text-[10px] text-accent">
+                        Theme plugin auto-enabled — select <strong>FormaDeck Active</strong> once in Antigravity → Settings → Appearance → Preset.
+                      </div>
+                    ) : null}
                   </div>
                   <Button
                     size="xs"
@@ -181,7 +186,12 @@ export function SettingsModal() {
           {/* Electron Desktop Apps (Live CSS Injection via local CDP) */}
           {state.electronApps.some((a) => a.installed) ? (
             <section className="space-y-2.5">
-              <Eyebrow>Desktop Apps · Live CSS Injection</Eyebrow>
+              <div className="space-y-0.5">
+                <Eyebrow>Desktop Apps · Live CSS Injection</Eyebrow>
+                <p className="text-[10.5px] text-faint">
+                  Electron apps block external themes unless launched with loopback CDP. Click <strong>Relaunch Themed</strong> once to enable live hot-swap.
+                </p>
+              </div>
               <div className="panel-inset divide-y divide-line-soft px-3 py-1">
                 {state.electronApps
                   .filter((a) => a.installed)
@@ -214,7 +224,7 @@ export function SettingsModal() {
                             })();
                           }}
                         >
-                          {app.cdpConnected ? "Re-inject" : "Launch Themed"}
+                          {app.cdpConnected ? "Re-inject" : "Relaunch Themed"}
                         </Button>
                         {app.cdpConnected ? (
                           <Button

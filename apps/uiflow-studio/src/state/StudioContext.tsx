@@ -219,12 +219,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         txId: res.report.tx_id,
       });
       const written = res.report.files_written.length;
+      const pendingElectron = state.electronApps
+        .filter((a) => a.installed && !a.cdpConnected)
+        .map((a) => a.name.replace(" Desktop", ""));
+      const electronHint =
+        pendingElectron.length > 0
+          ? ` · Open Settings to Relaunch ${pendingElectron.slice(0, 3).join("/")} themed`
+          : "";
       dispatch({
         type: "pushToast",
         tone: "ok",
         text: written > 0
-          ? `Applied ${targetPack.name} · updated ${written} real config file${written === 1 ? "" : "s"}`
-          : `${targetPack.name} is already up to date across your tools`,
+          ? `Applied ${targetPack.name} · updated ${written} config${written === 1 ? "" : "s"}${electronHint}`
+          : `${targetPack.name} is already up to date${electronHint}`,
       });
       await refreshEnvironment();
     },

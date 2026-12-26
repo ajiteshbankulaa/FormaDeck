@@ -59,6 +59,7 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         name: "OpenCode Desktop",
         port: 19224,
         windows_candidates: &[
+            "%LOCALAPPDATA%/Programs/ai.opencode.desktop/opencode-desktop.exe",
             "%LOCALAPPDATA%/Programs/OpenCode/OpenCode.exe",
             "%LOCALAPPDATA%/Programs/rune-opencode/OpenCode.exe",
             "%APPDATA%/rune-opencode.stable/OpenCode.exe",
@@ -112,6 +113,17 @@ const ELECTRON_APPS: &[ElectronAppSpec] = &[
         macos_app: "/Applications/Obsidian.app/Contents/MacOS/Obsidian",
         linux_bins: &["obsidian"],
     },
+    ElectronAppSpec {
+        id: "electron.docker",
+        name: "Docker Desktop",
+        port: 19230,
+        windows_candidates: &[
+            "C:/Program Files/Docker/Docker/frontend/Docker Desktop.exe",
+            "%LOCALAPPDATA%/Docker/Docker Desktop.exe",
+        ],
+        macos_app: "/Applications/Docker.app/Contents/MacOS/Docker Desktop",
+        linux_bins: &["docker-desktop"],
+    },
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,7 +159,7 @@ fn find_electron_exe(spec: &ElectronAppSpec) -> Option<PathBuf> {
                 return Some(p);
             }
         }
-        // Special lookup for signed Codex Desktop MSIX or Freebuff Electron exe.
+        // Special lookup for Freebuff Electron exe and signed Codex Desktop MSIX.
         if spec.id == "electron.freebuff" {
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
                 let dir = PathBuf::from(local).join("Programs").join("@codebufffreebuff-desktop");
@@ -158,6 +170,33 @@ fn find_electron_exe(spec: &ElectronAppSpec) -> Option<PathBuf> {
                             && !p.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains("uninstall")
                         {
                             return Some(p);
+                        }
+                    }
+                }
+            }
+        } else if spec.id == "electron.codex" {
+            let alias = expand_env_path("%LOCALAPPDATA%/Microsoft/WindowsApps/Codex.exe");
+            if alias.is_file() {
+                return Some(alias);
+            }
+            let mut ps = Command::new("powershell");
+            ps.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation",
+            ]);
+            {
+                use std::os::windows::process::CommandExt;
+                ps.creation_flags(CREATE_NO_WINDOW);
+            }
+            if let Ok(out) = ps.output() {
+                let loc = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !loc.is_empty() {
+                    let base = PathBuf::from(loc);
+                    for cand in [base.join("app").join("Codex.exe"), base.join("Codex.exe")] {
+                        if cand.is_file() {
+                            return Some(cand);
                         }
                     }
                 }
@@ -191,7 +230,7 @@ fn find_electron_exe(spec: &ElectronAppSpec) -> Option<PathBuf> {
 fn hex6(raw: &str) -> String {
     let s = raw.trim().trim_start_matches('#');
     if s.len() >= 6 {
-        format!("#{}", &s[..6].to_lowercase())
+        format!("#{}", s[..6].to_lowercase())
     } else {
         "#7c8cff".to_string()
     }
@@ -546,9 +585,36 @@ pub fn launch_electron_app_themed(app_id: &str, theme: &ThemeManifest) -> Result
     let exe = find_electron_exe(spec)
         .ok_or_else(|| format!("{} executable not found on this machine.", spec.name))?;
 
+    // Electron enforces a single-instance lock: if a non-CDP instance is already
+    // running, it ignores `--remote-debugging-port` and exits. Cleanly restart it
+    // once so live CSS hot-swap works immediately.
+    if let Some(exe_name) = exe.file_name().and_then(|s| s.to_str()) {
+        #[cfg(windows)]
+        {
+            let mut kill_cmd = Command::new("taskkill");
+            kill_cmd.args(["/IM", exe_name, "/T", "/F"]);
+            use std::os::windows::process::CommandExt;
+            kill_cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = kill_cmd.output() {
+                if out.status.success() {
+                    std::thread::sleep(Duration::from_millis(650));
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(out) = Command::new("pkill").args(["-x", exe_name]).output() {
+                if out.status.success() {
+                    std::thread::sleep(Duration::from_millis(650));
+                }
+            }
+        }
+    }
+
     let mut cmd = Command::new(&exe);
     cmd.arg(format!("--remote-debugging-port={}", spec.port))
-        .arg("--remote-debugging-address=127.0.0.1");
+        .arg("--remote-debugging-address=127.0.0.1")
+        .arg("--remote-allow-origins=*");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -559,16 +625,16 @@ pub fn launch_electron_app_themed(app_id: &str, theme: &ThemeManifest) -> Result
 
     // Wait briefly for CDP to come up, then inject immediately.
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(7) {
+    while start.elapsed() < Duration::from_secs(8) {
         if let Ok(n) = inject_cdp_port(spec.port, theme) {
             if n > 0 {
-                return Ok(format!("Launched {} and injected live theme.", spec.name));
+                return Ok(format!("Relaunched {} and injected live theme ({n} page).", spec.name));
             }
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     Ok(format!(
-        "Launched {} on CDP port {}. Click Apply once its window opens to re-theme.",
+        "Relaunched {} on CDP port {}. Click Re-inject or Apply once its window loads.",
         spec.name, spec.port
     ))
 }
@@ -678,5 +744,27 @@ mod tests {
         assert!(!frames.is_empty());
         assert!(frames[0].contains("Runtime.evaluate"));
         assert!(frames[0].contains("formadeck-live-theme"));
+    }
+
+    #[test]
+    fn electron_app_catalog_has_unique_ports_and_opencode_docker() {
+        let mut ports = std::collections::HashSet::new();
+        for spec in ELECTRON_APPS {
+            assert!(
+                ports.insert(spec.port),
+                "Duplicate CDP port {} for {}",
+                spec.port,
+                spec.id
+            );
+        }
+        let opencode = ELECTRON_APPS
+            .iter()
+            .find(|s| s.id == "electron.opencode")
+            .expect("opencode entry");
+        assert!(opencode
+            .windows_candidates
+            .iter()
+            .any(|p| p.contains("ai.opencode.desktop/opencode-desktop.exe")));
+        assert!(ELECTRON_APPS.iter().any(|s| s.id == "electron.docker"));
     }
 }

@@ -589,7 +589,7 @@ fn scan_antigravity_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSessi
         let id = entry.file_name().to_string_lossy().to_string();
         dirs.push((modified, target, id));
     }
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
     dirs.into_iter()
         .take(3)
         .map(|(modified, transcript, id)| {
@@ -633,7 +633,7 @@ fn scan_codex_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSession> {
     let root = home.join(".codex").join("sessions");
     let mut files = Vec::new();
     collect_jsonl_files(&root, 4, &mut files);
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files
         .into_iter()
         .take(2)
@@ -898,11 +898,11 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
             let _ = silent_command("wt.exe").spawn();
             return Ok("Launched Windows Terminal.".to_string());
         }
-        return Ok(if text == "focused" {
+        Ok(if text == "focused" {
             format!("Focused {app_name}.")
         } else {
             format!("{app_name} window not currently open.")
-        });
+        })
     }
     #[cfg(not(windows))]
     {
@@ -1518,7 +1518,7 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
             .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
             .or_else(|| val.pointer("/tool").and_then(Value::as_str))
-            .or_else(|| if !kind.is_empty() { Some(kind) } else { None })
+            .or(if !kind.is_empty() { Some(kind) } else { None })
             .unwrap_or("step")
             .trim()
             .to_string();
@@ -1606,7 +1606,7 @@ pub fn session_transcript(
         let root = home.join(".codex").join("sessions");
         let mut files = Vec::new();
         collect_jsonl_files(&root, 4, &mut files);
-        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.sort_by_key(|a| std::cmp::Reverse(a.0));
         files
             .into_iter()
             .find(|(_, p)| {
@@ -1666,7 +1666,7 @@ fn recent_apply_tx_ids(applies_dir: &Path) -> Vec<String> {
             Some((modified, stem))
         })
         .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
     entries.into_iter().take(10).map(|(_, id)| id).collect()
 }
 
