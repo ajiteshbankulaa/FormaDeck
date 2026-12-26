@@ -500,6 +500,21 @@ export async function launchThemedApp(
   }
 }
 
+export async function getCodexThemeString(): Promise<
+  { ok: true; value: string } | { ok: false; error: string }
+> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required to export Codex theme string." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const value = await invoke<string>("uiflow_get_codex_theme_string");
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Export failed.") };
+  }
+}
+
 export async function resetElectronTheme(port: number): Promise<ResolveResult> {
   if (!isTauriRuntime()) {
     return { ok: false, error: "Desktop app required." };

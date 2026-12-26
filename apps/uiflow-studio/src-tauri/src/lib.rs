@@ -87,6 +87,13 @@ async fn uiflow_launch_themed_app(app_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn uiflow_get_codex_theme_string() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(bridge::get_codex_theme_string)
+        .await
+        .map_err(|err| format!("Codex theme export failed: {err}"))?
+}
+
+#[tauri::command]
 async fn uiflow_reset_electron_theme(port: u16) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || crate::electron_cdp::reset_cdp_port(port))
         .await
@@ -278,6 +285,7 @@ pub fn run() {
             uiflow_undo_apply,
             uiflow_reset_tool,
             uiflow_launch_themed_app,
+            uiflow_get_codex_theme_string,
             uiflow_reset_electron_theme,
             uiflow_live_activity,
             uiflow_run_quick_command,

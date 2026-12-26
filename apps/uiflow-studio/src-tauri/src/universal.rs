@@ -920,7 +920,210 @@ pub fn apply_universal_targets(
         }
     }
 
+    // 15. Codex Desktop (`codex-theme-v1` import payload) & Codex CLI (`.tmTheme` + `[tui] theme`)
+    if home.join(".codex").is_dir() && should_apply("codex-cli", filter) {
+        let written = apply_codex_theme_files(&home, theme);
+        summary.files_written.extend(written);
+    }
+
+    // 16. OpenCode Desktop / CLI `tui.json`
+    if home.join(".config").join("opencode").is_dir() && should_apply("opencode", filter) {
+        if let Ok(true) = sync_opencode_tui_json(&home, theme) {
+            summary.files_written.push("~/.config/opencode/tui.json".into());
+        }
+    }
+
     summary
+}
+
+/// Generate the official Codex Desktop `codex-theme-v1:{...}` full-color import string.
+pub fn render_codex_desktop_theme_v1(theme: &ThemeManifest) -> String {
+    let t = &theme.tokens;
+    let code_theme_id = if is_light_theme(theme) {
+        "github-light"
+    } else {
+        "tokyo-night"
+    };
+    let payload = json!({
+        "codeThemeId": code_theme_id,
+        "theme": {
+            "surface": hex6(&t.background),
+            "ink": hex6(&t.foreground),
+            "accent": hex6(&t.accent),
+            "contrast": 55,
+            "opaqueWindows": true,
+            "fonts": {
+                "ui": "Inter",
+                "code": theme.typography.mono_family
+            },
+            "semanticColors": {
+                "diffAdded": hex6(&t.success),
+                "diffRemoved": hex6(&t.danger),
+                "skill": hex6(&t.info)
+            }
+        }
+    });
+    format!("codex-theme-v1:{}", serde_json::to_string(&payload).unwrap_or_default())
+}
+
+/// Generate a TextMate `.tmTheme` plist for Codex CLI syntax & diff highlighting.
+pub fn render_codex_tmtheme(theme: &ThemeManifest) -> String {
+    let t = &theme.tokens;
+    let bg = hex6(&t.background);
+    let surface = hex6(&t.surface);
+    let fg = hex6(&t.foreground);
+    let muted = hex6(&t.muted_foreground);
+    let accent = hex6(&t.accent);
+    let info = hex6(&t.info);
+    let ok = hex6(&t.success);
+    let warn = hex6(&t.warning);
+    let danger = hex6(&t.danger);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>FormaDeck {name}</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>background</key><string>{bg}</string>
+        <key>foreground</key><string>{fg}</string>
+        <key>caret</key><string>{accent}</string>
+        <key>selection</key><string>{surface}</string>
+        <key>lineHighlight</key><string>{surface}</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Comment</string>
+      <key>scope</key><string>comment, punctuation.definition.comment</string>
+      <key>settings</key><dict><key>foreground</key><string>{muted}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>String</string>
+      <key>scope</key><string>string, constant.other.symbol</string>
+      <key>settings</key><dict><key>foreground</key><string>{ok}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Keyword</string>
+      <key>scope</key><string>keyword, storage.type, storage.modifier</string>
+      <key>settings</key><dict><key>foreground</key><string>{accent}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Function</string>
+      <key>scope</key><string>entity.name.function, support.function</string>
+      <key>settings</key><dict><key>foreground</key><string>{info}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Number</string>
+      <key>scope</key><string>constant.numeric, constant.language</string>
+      <key>settings</key><dict><key>foreground</key><string>{warn}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Inserted</string>
+      <key>scope</key><string>markup.inserted</string>
+      <key>settings</key><dict><key>foreground</key><string>{ok}</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Deleted</string>
+      <key>scope</key><string>markup.deleted</string>
+      <key>settings</key><dict><key>foreground</key><string>{danger}</string></dict>
+    </dict>
+  </array>
+</dict>
+</plist>
+"#,
+        name = theme.name
+    )
+}
+
+fn upsert_toml_tui_theme(original: &str, theme_name: &str) -> String {
+    let lines: Vec<&str> = original.lines().collect();
+    if let Some(tui_idx) = lines.iter().position(|l| l.trim() == "[tui]") {
+        let mut out: Vec<String> = Vec::with_capacity(lines.len() + 2);
+        let mut replaced = false;
+        let mut in_tui = false;
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if i == tui_idx {
+                in_tui = true;
+                out.push((*line).to_string());
+                continue;
+            }
+            if in_tui && trimmed.starts_with('[') && trimmed.ends_with(']') {
+                if !replaced {
+                    out.push(format!("theme = \"{theme_name}\""));
+                    replaced = true;
+                }
+                in_tui = false;
+            }
+            if in_tui && trimmed.starts_with("theme") && trimmed.contains('=') {
+                out.push(format!("theme = \"{theme_name}\""));
+                replaced = true;
+                continue;
+            }
+            out.push((*line).to_string());
+        }
+        if in_tui && !replaced {
+            out.push(format!("theme = \"{theme_name}\""));
+        }
+        let mut joined = out.join("\n");
+        if original.ends_with('\n') || !joined.is_empty() {
+            joined.push('\n');
+        }
+        return joined;
+    }
+    upsert_marker_block(original, &format!("[tui]\ntheme = \"{theme_name}\""))
+}
+
+/// Write Codex CLI `.tmTheme`, Codex Desktop `codex-theme-v1` import payload,
+/// and update `[tui] theme = "formadeck"` in `~/.codex/config.toml`.
+pub fn apply_codex_theme_files(home: &Path, theme: &ThemeManifest) -> Vec<String> {
+    let mut written = Vec::new();
+    let themes_dir = home.join(".codex").join("themes");
+    let tm_path = themes_dir.join("formadeck.tmTheme");
+    if let Ok(true) = write_file_if_changed(&tm_path, &render_codex_tmtheme(theme)) {
+        written.push("~/.codex/themes/formadeck.tmTheme".into());
+    }
+    let desk_path = themes_dir.join("formadeck-desktop.codex-theme");
+    if let Ok(true) = write_file_if_changed(&desk_path, &render_codex_desktop_theme_v1(theme)) {
+        written.push("~/.codex/themes/formadeck-desktop.codex-theme".into());
+    }
+    let cfg_path = home.join(".codex").join("config.toml");
+    let before = fs::read_to_string(&cfg_path).unwrap_or_default();
+    let after = upsert_toml_tui_theme(&before, "formadeck");
+    if after != before {
+        if let Ok(true) = write_file_if_changed(&cfg_path, &after) {
+            written.push("~/.codex/config.toml".into());
+        }
+    }
+    written
+}
+
+/// Sync `~/.config/opencode/tui.json` with the active FormaDeck theme id while preserving existing keys.
+pub fn sync_opencode_tui_json(home: &Path, theme: &ThemeManifest) -> Result<bool, String> {
+    let tui_path = home.join(".config").join("opencode").join("tui.json");
+    let mut doc: Value = if tui_path.is_file() {
+        let raw = fs::read_to_string(&tui_path).unwrap_or_else(|_| "{}".to_string());
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    };
+    let Some(obj) = doc.as_object_mut() else {
+        return Err("opencode tui.json root must be a JSON object.".to_string());
+    };
+    let desired = format!("formadeck-{}", theme.id);
+    if obj.get("theme").and_then(Value::as_str) == Some(desired.as_str()) {
+        return Ok(false);
+    }
+    obj.insert("theme".into(), json!(desired));
+    let pretty = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("Failed serializing opencode tui.json: {e}"))?
+        + "\n";
+    write_file_if_changed(&tui_path, &pretty)
 }
 
 fn antigravity_ide_settings_path(appdata: &Path) -> Option<PathBuf> {
@@ -1233,5 +1436,71 @@ mod tests {
         assert_eq!(reset.get("python.languageServer"), Some(&json!("Default")));
         assert!(reset.get("workbench.colorCustomizations").is_none());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn codex_desktop_theme_v1_and_cli_tmtheme_generation() {
+        let dark = sample_theme(false);
+        let import_str = render_codex_desktop_theme_v1(&dark);
+        assert!(import_str.starts_with("codex-theme-v1:{"));
+        let parsed: Value =
+            serde_json::from_str(import_str.trim_start_matches("codex-theme-v1:")).unwrap();
+        assert_eq!(parsed.get("codeThemeId"), Some(&json!("tokyo-night")));
+        assert!(parsed.pointer("/theme/surface").and_then(Value::as_str).unwrap().starts_with('#'));
+        assert!(parsed.pointer("/theme/ink").and_then(Value::as_str).unwrap().starts_with('#'));
+        assert!(parsed.pointer("/theme/accent").and_then(Value::as_str).unwrap().starts_with('#'));
+        assert!(parsed.pointer("/theme/semanticColors/diffAdded").is_some());
+
+        let mut light = sample_theme(true);
+        light.appearance = AppearanceMode::Light;
+        light.tokens.background = "#fbf7ef".into();
+        let light_str = render_codex_desktop_theme_v1(&light);
+        let light_json: Value =
+            serde_json::from_str(light_str.trim_start_matches("codex-theme-v1:")).unwrap();
+        assert_eq!(light_json.get("codeThemeId"), Some(&json!("github-light")));
+
+        let tm = render_codex_tmtheme(&dark);
+        assert!(tm.contains("<?xml version=\"1.0\""));
+        assert!(tm.contains("<key>background</key>"));
+        assert!(tm.contains("markup.inserted"));
+
+        // Verify isolated Codex file apply and existing [tui] section handling.
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let fake_home = std::env::temp_dir().join(format!("fd-codex-{stamp}"));
+        fs::create_dir_all(fake_home.join(".codex")).unwrap();
+        fs::write(
+            fake_home.join(".codex").join("config.toml"),
+            "model = \"gpt-5\"\n\n[tui]\ntheme = \"old-theme\"\n",
+        )
+        .unwrap();
+        let written = apply_codex_theme_files(&fake_home, &dark);
+        assert!(!written.is_empty());
+        assert!(fake_home.join(".codex/themes/formadeck.tmTheme").is_file());
+        assert!(fake_home.join(".codex/themes/formadeck-desktop.codex-theme").is_file());
+        let cfg = fs::read_to_string(fake_home.join(".codex/config.toml")).unwrap();
+        assert!(cfg.contains("model = \"gpt-5\""));
+        assert!(cfg.contains("theme = \"formadeck\""));
+        assert!(!cfg.contains("old-theme"));
+        let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn opencode_tui_json_sync_preserves_existing_keys() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let fake_home = std::env::temp_dir().join(format!("fd-oc-{stamp}"));
+        let oc_dir = fake_home.join(".config").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        fs::write(
+            oc_dir.join("tui.json"),
+            "{\n  \"scroll_speed\": 3,\n  \"theme\": \"default\"\n}\n",
+        )
+        .unwrap();
+        let dark = sample_theme(false);
+        assert!(sync_opencode_tui_json(&fake_home, &dark).unwrap());
+        let doc: Value = serde_json::from_str(&fs::read_to_string(oc_dir.join("tui.json")).unwrap()).unwrap();
+        assert_eq!(doc.get("scroll_speed"), Some(&json!(3)));
+        assert_eq!(doc.get("theme"), Some(&json!(format!("formadeck-{}", dark.id))));
+        assert!(!sync_opencode_tui_json(&fake_home, &dark).unwrap());
+        let _ = fs::remove_dir_all(&fake_home);
     }
 }

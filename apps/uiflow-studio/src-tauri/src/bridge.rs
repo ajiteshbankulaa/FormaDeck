@@ -2277,6 +2277,39 @@ pub fn launch_themed_app(app_id: String) -> Result<String, String> {
     crate::electron_cdp::launch_electron_app_themed(&app_id, &theme)
 }
 
+/// Return the official `codex-theme-v1:{...}` full-color import string for the active pack.
+pub fn get_codex_theme_string() -> Result<String, String> {
+    if let Some(home) = user_home_dir() {
+        let saved = home
+            .join(".codex")
+            .join("themes")
+            .join("formadeck-desktop.codex-theme");
+        if saved.is_file() {
+            if let Ok(raw) = fs::read_to_string(&saved) {
+                let trimmed = raw.trim().to_string();
+                if trimmed.starts_with("codex-theme-v1:") {
+                    return Ok(trimmed);
+                }
+            }
+        }
+    }
+    let env = runtime_env()?;
+    let active_id = uiflow_app::state::read_active_pack(&env.paths)
+        .ok()
+        .flatten()
+        .map(|a| a.pack_id)
+        .unwrap_or_else(|| "cyberdeck-kuro".to_string());
+    let loaded = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
+    let theme = loaded
+        .iter()
+        .find(|p| p.id == active_id)
+        .or_else(|| loaded.first())
+        .ok_or_else(|| "No theme pack available.".to_string())?
+        .theme
+        .clone();
+    Ok(crate::universal::render_codex_desktop_theme_v1(&theme))
+}
+
 /// Real rollback of the newest (or given) apply transaction.
 pub async fn undo_apply(tx_id: Option<String>) -> Result<UndoReport, String> {
     let _guard = apply_mutex().lock().await;

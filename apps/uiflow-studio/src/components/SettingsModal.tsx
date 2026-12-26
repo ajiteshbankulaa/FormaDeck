@@ -1,4 +1,4 @@
-import { launchThemedApp, resetElectronTheme } from "../lib/daemon";
+import { getCodexThemeString, launchThemedApp, resetElectronTheme } from "../lib/daemon";
 import { cn } from "../lib/format";
 import { AESTHETIC_OPTIONS, NAV_LAYOUT_OPTIONS } from "../lib/packs";
 import { useStudio } from "../state/StudioContext";
@@ -9,6 +9,28 @@ export function SettingsModal() {
   const { state, dispatch, refreshDaemon, refreshEnvironment, resetToolReal } = useStudio();
 
   if (!state.settingsOpen) return null;
+
+  const handleCopyCodexTheme = async () => {
+    const res = await getCodexThemeString();
+    if (!res.ok) {
+      dispatch({ type: "pushToast", tone: "danger", text: res.error });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(res.value);
+      dispatch({
+        type: "pushToast",
+        tone: "ok",
+        text: "Copied codex-theme-v1 — paste in Codex → Settings → Appearance → Import theme",
+      });
+    } catch {
+      dispatch({
+        type: "pushToast",
+        tone: "warn",
+        text: `Clipboard blocked — copy from ~/.codex/themes/formadeck-desktop.codex-theme`,
+      });
+    }
+  };
 
   const detectedTools = state.tools.filter((t) => t.detected);
   const undetectedTools = state.tools.filter((t) => !t.detected);
@@ -152,10 +174,19 @@ export function SettingsModal() {
                     </div>
                     {tool.id === "editor.antigravity" ? (
                       <div className="mt-0.5 pl-0.5 text-[10px] text-accent">
-                        Theme plugin auto-enabled — select <strong>FormaDeck Active</strong> once in Antigravity → Settings → Appearance → Preset.
+                        Theme plugin auto-enabled — select <strong>FormaDeck Live</strong> once in Antigravity → Settings → Appearance → Preset.
                       </div>
                     ) : null}
                   </div>
+                  {tool.id === "codex-cli" ? (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => void handleCopyCodexTheme()}
+                    >
+                      Copy codex-theme-v1
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant="ghost"
@@ -213,6 +244,15 @@ export function SettingsModal() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {app.id === "electron.codex" ? (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => void handleCopyCodexTheme()}
+                          >
+                            Copy codex-theme-v1
+                          </Button>
+                        ) : null}
                         {app.cdpSupported === false ? (
                           <span className="text-[10px] text-faint">CDP locked</span>
                         ) : (
