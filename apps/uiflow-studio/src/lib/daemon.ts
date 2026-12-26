@@ -17,6 +17,12 @@ export function offlineSnapshot(message: string): DaemonSnapshot {
   };
 }
 
+function toErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string" && error.trim()) return error;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return fallback;
+}
+
 function normalizeSnapshot(raw: unknown, fallbackError: string): DaemonSnapshot {
   if (!raw || typeof raw !== "object") {
     return offlineSnapshot(fallbackError);
@@ -56,7 +62,7 @@ export async function fetchDaemonSnapshot(): Promise<DaemonSnapshot> {
     const raw = await invoke<unknown>("uiflow_ipc_snapshot");
     return normalizeSnapshot(raw, "uiflowd returned an empty snapshot.");
   } catch (error) {
-    return offlineSnapshot(error instanceof Error ? error.message : "Could not reach the Studio bridge.");
+    return offlineSnapshot(toErrorMessage(error, "Could not reach the Studio bridge."));
   }
 }
 
@@ -83,6 +89,6 @@ export async function resolveEscalationViaDaemon(
     });
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "Escalation resolve failed." };
+    return { ok: false, error: toErrorMessage(error, "Escalation resolve failed.") };
   }
 }

@@ -645,8 +645,12 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
 
     case "tick": {
       const at = action.at ?? nowIso();
+      // Paused agents freeze their heartbeats and their lease TTLs.
+      const pausedAgents = new Set(
+        state.swarm.agents.filter((agent) => agent.paused && !agent.killed).map((agent) => agent.id),
+      );
       const leases = state.swarm.leases
-        .map((lease) => ({ ...lease, ttlSecs: lease.ttlSecs - 1 }))
+        .map((lease) => (pausedAgents.has(lease.agentId) ? lease : { ...lease, ttlSecs: lease.ttlSecs - 1 }))
         .filter((lease) => lease.ttlSecs > 0);
       const agents = state.swarm.agents.map((agent) => {
         if (agent.killed) return agent;
@@ -655,6 +659,16 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         return { ...agent, heartbeatAgeSec: (agent.heartbeatAgeSec + 1) % 10 };
       });
       const expired = state.escalations.filter((escalation) => escalation.timeoutSecs <= 1);
+      const leasesUnchanged =
+        leases.length === state.swarm.leases.length &&
+        leases.every((lease, index) => lease.ttlSecs === state.swarm.leases[index].ttlSecs);
+      const agentsUnchanged = agents.every(
+        (agent, index) => agent.heartbeatAgeSec === state.swarm.agents[index].heartbeatAgeSec,
+      );
+      if (expired.length === 0 && leasesUnchanged && agentsUnchanged) {
+        // Nothing observable changed (for example every agent is paused): keep the state identity.
+        return state;
+      }
       let next: StudioState = {
         ...state,
         swarm: { ...state.swarm, agents, leases },
@@ -665,10 +679,6 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
       };
       for (const escalation of expired) {
         next = reduceEscalationResolution(next, escalation, false, undefined, at, true);
-      }
-      if (leases.length === state.swarm.leases.length && expired.length === 0) {
-        // Avoid re-rendering when nothing visible changed besides counters.
-        return next;
       }
       return next;
     }

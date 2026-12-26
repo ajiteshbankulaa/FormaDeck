@@ -94,7 +94,13 @@ function TopologyPanel() {
   const { state, dispatch } = useStudio();
   const { agents, selectedAgentId } = state.swarm;
   const root = agents.find((agent) => agent.parentId === null) ?? agents[0];
-  const workers = agents.filter((agent) => agent !== root);
+  const knownIds = new Set(agents.map((agent) => agent.id));
+  const workers = agents.filter(
+    (agent) =>
+      agent !== root &&
+      (agent.parentId === null || agent.parentId === root?.id || !knownIds.has(agent.parentId ?? "")),
+  );
+  const childrenOf = (id: string) => agents.filter((agent) => agent !== root && agent.parentId === id);
   const alive = agents.filter((agent) => agent.alive && !agent.killed).length;
 
   return (
@@ -161,17 +167,49 @@ function TopologyPanel() {
                 })}
               </svg>
               <div
-                className="grid gap-3"
+                className="grid items-start gap-3"
                 style={{ gridTemplateColumns: `repeat(${workers.length}, minmax(0, 1fr))` }}
               >
-                {workers.map((worker) => (
-                  <AgentNode
-                    key={worker.id}
-                    agent={worker}
-                    selected={selectedAgentId === worker.id}
-                    onSelect={() => dispatch({ type: "selectAgent", id: worker.id })}
-                  />
-                ))}
+                {workers.map((worker) => {
+                  const children = childrenOf(worker.id);
+                  return (
+                    <div key={worker.id} className="flex min-w-0 flex-col" data-testid={`agent-column-${worker.id}`}>
+                      <AgentNode
+                        agent={worker}
+                        selected={selectedAgentId === worker.id}
+                        onSelect={() => dispatch({ type: "selectAgent", id: worker.id })}
+                      />
+                      {children.length > 0 ? (
+                        <div className="flex flex-col" data-testid={`children-of-${worker.id}`}>
+                          {children.map((child) => {
+                            const dim = child.killed || !child.alive;
+                            return (
+                              <div key={child.id} className="flex flex-col">
+                                <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="h-6 w-full" aria-hidden="true">
+                                  <path
+                                    d="M50 0 V24"
+                                    fill="none"
+                                    stroke={dim ? "#3a404b" : child.accent}
+                                    strokeOpacity={dim ? 0.6 : 0.55}
+                                    strokeWidth="1.6"
+                                    vectorEffect="non-scaling-stroke"
+                                    strokeDasharray={dim ? "4 5" : "6 4"}
+                                    className={dim ? undefined : "anim-dash"}
+                                  />
+                                </svg>
+                                <AgentNode
+                                  agent={child}
+                                  selected={selectedAgentId === child.id}
+                                  onSelect={() => dispatch({ type: "selectAgent", id: child.id })}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             </>
           ) : null}

@@ -57,7 +57,7 @@ Mount point: `src/main.tsx` renders `<App />`.
 | Entrypoint / constructor | Location | Purpose |
 | --- | --- | --- |
 | `App` | `src/App.tsx` | Shell: `StudioProvider`, brand bar, five-view tablist (`role="tab"`/`tabpanel`), daemon pill, refresh button, status bar (`Schema v1.0.0`, `L1_THEME`, `L2_WORKFLOW`, `L3_SHIM`), toast host. |
-| `StudioProvider`, `useStudio()` | `src/state/StudioContext.tsx` | Holds `StudioState` + `dispatch`, exposes `refreshDaemon()` and `resolveEscalation(id, approved, note?)`. Runs a 1 s simulation tick and a 4 s daemon poll only inside Tauri. |
+| `StudioProvider`, `useStudio()` | `src/state/StudioContext.tsx` | Holds `StudioState` + `dispatch`, exposes `refreshDaemon()` and `resolveEscalation(id, approved, note?)`. Runs the 1 s simulation tick in every runtime (paused agents freeze heartbeats and lease TTLs; no-op ticks keep state identity) and a 4 s daemon poll only inside Tauri. |
 | `studioReducer(state, action)` | `src/state/reducer.ts` | Pure reducer for all Studio actions (demo canvas, ergonomics/shaders, hub, skills, shims, swarm, escalations, WAL patches, undo, ledger verify, daemon snapshots, toasts). |
 | `createInitialState()` | `src/lib/seed.ts` | Deterministic seeds: 10 avatar models (all 6 formats + Clawd), 4 shims, 6 agents (root `neon-architect` + `freebuff-worker` under `claude-code`), 5 leases, 3 escalations with diffs, 5 patch targets, 4-entry valid ledger, 5 shaders. |
 | `sha256Hex(input)` | `src/lib/sha256.ts` | Dependency-free sync SHA-256. |
@@ -74,8 +74,12 @@ Views:
 - **Live Demo Studio** (`views/DemoStudio.tsx`): split canvas with Mock Terminal and
   Editor, live-movable/hideable Activity Bar / Sidebar / Panel (buttons + drag/drop
   docking), simulated state buttons for all 8 `AvatarState` values, Studio AI chat,
-  animated Companion rail. `data-testid="demo-canvas"` carries
-  `data-activity-bar`, `data-sidebar`, `data-panel`.
+  animated Companion rail (also shows the `uiflowd` visual signal when connected).
+  `data-testid="demo-canvas"` carries `data-activity-bar`, `data-sidebar`,
+  `data-panel`. Every Workbench ergonomics control writes through: editor tab width,
+  cursor, padding, minimap, wrap; terminal opacity, cursor, blink, padding, scrollback
+  (line cap + header readout); chat density, bubble style, avatars, and inline
+  code-block theme colors.
 - **Avatar Model Hub** (`views/AvatarHub.tsx`): filter by source (local / GitHub
   registry) and format (`sprite_8x9`, `webp`, `apng`, `lottie`, `vrm_3d`, `live2d`,
   `clawd`), search, model cards + inspector, set companion, drag/drop + file picker +
@@ -101,7 +105,7 @@ Run from a clean checkout of this branch:
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend tests | `cd apps/uiflow-studio && npm run test` | **42 passed / 0 failed** in 3 files: `src/lib/libs.test.ts` (17), `src/state/reducer.test.ts` (18), `src/App.test.tsx` (7). |
+| Frontend tests | `cd apps/uiflow-studio && npm run test` | **46 passed / 0 failed** in 4 files: `src/lib/libs.test.ts` (17), `src/lib/daemon.test.ts` (3), `src/state/reducer.test.ts` (19), `src/App.test.tsx` (7). |
 | Frontend build | `cd apps/uiflow-studio && npm run build` | Pass: `tsc --noEmit` clean and Vite production build succeeds. |
 | Rust bridge tests | `cd apps/uiflow-studio/src-tauri && cargo test` | **13 passed / 0 failed**, 0 warnings (`daemon::tests::*` only; the binary has no other tests). |
 
@@ -113,20 +117,28 @@ What the tests cover:
   validation + rejection logs; slug validation, SKILL.md/slash-command compilation
   (Markdown + Gemini TOML + managed hash header), shim digest sensitivity; seed
   completeness; browser-preview daemon adapter.
-- **reducer (18)**: avatar-state simulation and chat replies; dock/hide/reset layout;
+- **daemon adapter (3)**: connected snapshot normalization from the
+  `uiflow_ipc_snapshot` result; plain-string Tauri rejections preserved for snapshot
+  and resolve instead of the generic fallback; empty-string/Error fallbacks plus
+  `{ requestId, approved, note }` argument mapping (`note: null` when blank).
+- **reducer (19)**: avatar-state simulation and chat replies; dock/hide/reset layout;
   ergonomics/shaders; hub filters/companion/import + dedupe + ledger audit; skill and
   target edits; shim approve/revoke/auto-revoke and digest no-op; escalation
   approve/reject (incl. shim unlock, audit reason/metadata), pause/resume, kill-switch
-  (leases + escalations + audit), lease release, tick (TTL expiry, heartbeat freeze,
-  HOOTL timeout auto-deny); preview-gated apply/undo; ledger verification; daemon
-  pending merge (replaces demo queue, filters resolved IDs) and toast trimming.
+  (leases + escalations + audit), lease release, tick (TTL expiry, paused-agent
+  heartbeat + lease-TTL freeze, no-op identity, HOOTL timeout auto-deny);
+  preview-gated apply/undo; ledger verification; daemon pending merge (replaces demo
+  queue, filters resolved IDs) and toast trimming.
 - **App (7)**: SSR shell check (`FormaDeck Studio`, tiers, schema); tab navigation
   across all five views; Demo Studio companion/terminal/chat/movable regions;
   Avatar Hub filtering/companion/import/sample + file upload; Workbench compile
-  validation, targets, TOML output, shaders, ergonomics, shim approve + edit
-  auto-revoke; Mission Control queue diffs, approve/reject, lease release,
-  pause/resume, kill-switch and cross-view shim unlock; Safety apply gate, include
-  toggles, transaction apply/undo, ledger verify, sync cards and offline refresh.
+  validation, targets, TOML output, shaders, ergonomics (incl. chat code-block theme
+  and terminal scrollback writing through to the Demo canvas), shim approve + edit
+  auto-revoke; Mission Control topology parent edge (`freebuff-worker` nested under
+  `claude-code`), queue diffs, approve/reject, lease release, pause/resume,
+  kill-switch and cross-view shim unlock; Safety apply gate, include toggles,
+  transaction apply/undo, ledger verify + latest-8 label, sync cards and offline
+  refresh.
 - **Rust daemon module (13)**: RFC3339 formatter; loopback URL accept/reject matrix;
   request-ID validation; HTTP response parsing with `Content-Length` and chunked
   encoding; JSON-RPC result/error parsing; endpoint resolution precedence
@@ -141,7 +153,7 @@ What the tests cover:
 Notes on the requested VERIFY command: plain `pnpm` is not on PATH in this
 environment, but `corepack pnpm --filter uiflow-studio test` and
 `corepack pnpm --filter uiflow-studio build` both pass from the repository root
-(42 tests, Vite build OK), as do `npm run test` and `npm run build` inside
+(46 tests, Vite build OK), as do `npm run test` and `npm run build` inside
 `apps/uiflow-studio`. The repo root has no `package.json` or `pnpm-workspace.yaml`,
 so pnpm resolves the filter against the package folder; if a fresh shell rejects
 the filter, run the package scripts directly from `apps/uiflow-studio` (the path
@@ -158,7 +170,13 @@ documented in the repo README). Frontend test-only devDependencies added in
   for liveness, and the loopback admin control API from `crates/uiflow-control/src/api.rs`
   for data. `ipc.ping` is the only IPC method the bridge calls; if `uiflowd` later adds
   snapshot/resolve RPC methods, add them in `daemon.rs` next to `ipc_exchange` and keep
-  the admin-token guard on the HTTP fallback.
+  the admin-token guard on the HTTP fallback. Today `ipc.ping` is proven only by the
+  echo handler in the IPC module's tests; the production daemon RPC dispatch table did
+  not register it yet in this tree. The bridge treats IPC ping as informational: a
+  failed ping never blocks the HTTP snapshot when the control API answers. Once a real
+  daemon registers `ipc.ping`, it lights up; the `control_api` value in `daemon.json`
+  must be a full `http://host:port` origin without a path, or the bridge reports a
+  loopback/URL configuration error.
 - **`daemon.json` is advisory.** The bridge reads `<home>/state/daemon.json`
   (`endpoint`, `control_api`) when present and falls back to platform defaults plus
   `UIFLOW_IPC_ENDPOINT` / `UIFLOW_CONTROL_URL` when the daemon is stopped or the file
@@ -171,8 +189,11 @@ documented in the repo README). Frontend test-only devDependencies added in
   absent). `responder` on resolve is fixed to `studio@local`.
 - **Demo mode vs live mode.** `isTauriRuntime()` checks `__TAURI_INTERNALS__` /
   `__TAURI__`. In a browser the provider never invokes the bridge; every view uses
-  seeds. Inside Tauri, `StudioProvider` polls `uiflow_ipc_snapshot` on mount, every
-  4 s, and on the header/sync Refresh buttons. If a connected snapshot includes
+  seeds and the 1 s simulation tick still runs. Inside Tauri, `StudioProvider` polls
+  `uiflow_ipc_snapshot` on mount, every 4 s, and on the header/sync Refresh buttons.
+  The seeded swarm (topology, agents, heartbeats, path leases) is simulated; the
+  topology nests each agent under its actual `parentId` (`freebuff-worker` under
+  `claude-code`). If a connected snapshot includes
   `pending`, the UI maps it to `Escalation` (request fields + `seconds_remaining`;
   diff preview from optional metadata `preview_before` / `preview_after` arrays or
   `diff_path`; otherwise metadata lines are shown). Live pending requests replace the
@@ -183,11 +204,17 @@ documented in the repo README). Frontend test-only devDependencies added in
   and audit entry happen only after a 2xx response, then the snapshot refreshes. Local
   (demo) escalations resolve in the reducer. Approving `shim.run:<id>` also marks the
   matching L3 shim approved in Workbench. The review note is trimmed and sent as
-  `note` only when non-empty.
-- **Not yet backed by daemon endpoints.** Agent Pause/Resume, Kill-switch, lease
-  release, staged patch Apply/Undo, shim approvals, and skill/theme projection writes
-  are Studio-session simulations recorded in the client ledger. No such admin routes
-  exist in `uiflow-control` today. When they land, add thin calls to `daemon.rs` and
+  `note` only when non-empty. Tauri command rejections can be plain strings for
+  `Result<_, String>`; `lib/daemon.ts` keeps both string and `Error` messages so the
+  `uiflowd` 401/404 text reaches the toast instead of a generic fallback.
+- **Not yet backed by daemon endpoints.** Swarm topology, agent heartbeats, path
+  leases, seeded escalations, patch targets, and the client ledger are seeded
+  simulations. Agent Pause/Resume, Kill-switch, lease release, staged patch
+  Apply/Undo, shim approvals, and skill/theme projection writes are Studio-session
+  simulations recorded in the client ledger. No such admin routes exist in
+  `uiflow-control` today. Pause freezes the agent's heartbeat and its lease TTLs;
+  other leases and HOOTL timeouts continue to tick. When routes land, add thin calls
+  to `daemon.rs` and
   route them from `StudioContext`, mirroring `resolveEscalation`. Kill-switch in
   particular must not pretend to terminate a real process until the daemon exposes it.
 - **Audit ledger parity.** `src/lib/ledger.ts` mirrors `HashableAuditEntry` in
@@ -198,8 +225,10 @@ documented in the repo README). Frontend test-only devDependencies added in
   order while `serde_json`'s `preserve_order` feature is off). If `preserve_order` is
   enabled in the workspace, update `sortKeys` in `ledger.ts`. Genesis `prev_hash` is 64
   zeros. In live mode the Safety view still verifies the client ledger; `uiflowd`'s
-  authoritative head/verified flag (`GET /v1/audit/head`) is shown alongside it. Do not
-  merge the two ledgers without a daemon read API for entries.
+  authoritative head/verified flag (`GET /v1/audit/head`) is shown alongside it. The
+  ledger table renders the latest 8 rows and labels itself `Showing the latest N of M
+  entries`; the verification always covers the full client ledger. Do not merge the
+  two ledgers without a daemon read API for entries.
 - **Apply gate and WAL simulation.** Apply is disabled until every included target is
   marked reviewed (`selectPatchTarget` on preview; "Preview all" marks all included);
   excluded targets do not block. Applying writes one `tx-NNNN` transaction, sets the

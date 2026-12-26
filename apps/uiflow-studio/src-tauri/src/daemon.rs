@@ -747,8 +747,7 @@ pub fn resolve_escalation_with(
     }
     let body = serde_json::to_vec(&payload).map_err(|err| format!("could not encode resolve request: {err}"))?;
     let path = format!("/v1/escalations/{request_id}/resolve");
-    let response = http_request("POST", &target, &path, Some(token), Some("application/json"), &body)
-        .map_err(|err| format!("{err}"))?;
+    let response = http_request("POST", &target, &path, Some(token), Some("application/json"), &body)?;
     if !(200..300).contains(&response.status) {
         return Err(status_failure("POST", &path, &response).message());
     }

@@ -1,7 +1,6 @@
 import { cn } from "../lib/format";
 import { diffLines, diffSummary } from "../lib/diff";
 import { Icon } from "./icons";
-import { Badge } from "./ui";
 
 export function UnifiedDiff({
   before,
@@ -59,14 +58,5 @@ export function UnifiedDiff({
         ))}
       </div>
     </div>
-  );
-}
-
-export function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
-  return (
-    <span className="inline-flex items-center gap-1 font-mono text-[10px]">
-      <Badge tone="ok" className="border-ok/20 bg-ok/5 px-1.5">{`+${additions}`}</Badge>
-      <Badge tone="danger" className="border-danger/20 bg-danger/5 px-1.5">{`−${deletions}`}</Badge>
-    </span>
   );
 }

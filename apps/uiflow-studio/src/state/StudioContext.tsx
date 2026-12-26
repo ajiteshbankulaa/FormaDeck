@@ -22,8 +22,8 @@ interface StudioContextValue {
 
 const StudioContext = createContext<StudioContextValue | null>(null);
 
-export function StudioProvider({ children, initialState }: { children: ReactNode; initialState?: StudioState }) {
-  const [state, dispatch] = useReducer(studioReducer, initialState, (seed) => seed ?? createInitialState());
+export function StudioProvider({ children }: { children: ReactNode }) {
+  const [state, dispatch] = useReducer(studioReducer, undefined, createInitialState);
 
   const refreshDaemon = useCallback(async () => {
     const snapshot = await fetchDaemonSnapshot();

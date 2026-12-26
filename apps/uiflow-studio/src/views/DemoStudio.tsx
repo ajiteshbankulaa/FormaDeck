@@ -536,7 +536,7 @@ function TerminalPanel({
   onHide: () => void;
   drag: RegionDragProps;
 }) {
-  const lines = TERMINAL_LINES[avatarState];
+  const lines = TERMINAL_LINES[avatarState].slice(-Math.max(1, terminal.scrollbackLines));
   const cursorClass =
     terminal.cursorStyle === "bar" ? "h-3.5 w-[2px]" : terminal.cursorStyle === "block" ? "h-3.5 w-2 opacity-70" : "h-[2px] w-2";
   return (
@@ -556,6 +556,9 @@ function TerminalPanel({
           </span>
           <span className="text-faint">Output</span>
           <span className="text-faint">Problems</span>
+          <span className="hidden font-mono text-[10px] font-normal normal-case tracking-normal text-faint sm:inline">
+            scrollback {terminal.scrollbackLines.toLocaleString("en-US")}
+          </span>
         </div>
         <div className="flex items-center gap-0.5">
           <span
@@ -604,6 +607,42 @@ function bubbleStyleClass(chat: ChatErgonomics): string {
   if (chat.bubbleStyle === "flat") return "border border-transparent bg-ink-800/70";
   if (chat.bubbleStyle === "elevated") return "border border-line bg-ink-750 shadow-[0_10px_24px_-14px_rgba(0,0,0,0.9)]";
   return "border border-line bg-ink-850";
+}
+
+const CODE_BLOCK_THEMES: Record<string, { bg: string; fg: string; border: string }> = {
+  "obsidian-slate": { bg: "#0b0f14", fg: "#b3b8ff", border: "#263041" },
+  "tokyo-night": { bg: "#1a1b26", fg: "#7aa2f7", border: "#3b4261" },
+  "catppuccin-mocha": { bg: "#1e1e2e", fg: "#cba6f7", border: "#45475a" },
+  "solarized-light": { bg: "#fdf6e3", fg: "#268bd2", border: "#eee8d5" },
+  "rose-pine": { bg: "#191724", fg: "#ebbcba", border: "#403d52" },
+};
+
+function visualSignalText(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function renderMessageText(text: string, theme: string): ReactNode {
+  const parts = text.split("`");
+  if (parts.length === 1) return text;
+  const palette = CODE_BLOCK_THEMES[theme.trim().toLowerCase()] ?? { bg: "#0d1117", fg: "#b3b8ff", border: "#21262f" };
+  return parts.map((part, index) =>
+    index % 2 === 1 ? (
+      <code
+        key={index}
+        className="rounded border px-1 py-px font-mono text-[10px]"
+        style={{ background: palette.bg, color: palette.fg, borderColor: palette.border }}
+      >
+        {part}
+      </code>
+    ) : (
+      <span key={index}>{part}</span>
+    ),
+  );
 }
 
 function ChatPanel() {
@@ -660,7 +699,7 @@ function ChatPanel() {
                   isUser ? "border border-accent/40 bg-accent/15 text-accent-soft" : cn(bubbleStyleClass(chat), "text-muted"),
                 )}
               >
-                <div className="whitespace-pre-wrap break-words">{message.text}</div>
+                <div className="whitespace-pre-wrap break-words">{renderMessageText(message.text, chat.codeBlockTheme)}</div>
                 <div className={cn("mt-1 font-mono text-[9px] text-faint", isUser && "text-right")}>{formatClock(message.at)}</div>
               </div>
               {isUser && chat.showAvatars ? (
@@ -1030,6 +1069,14 @@ export function DemoStudio() {
                 <span className="text-faint">·</span>
                 <code className="truncate font-mono text-[10px] text-faint">{stateMeta.signal}</code>
               </div>
+              {state.daemon.connected && state.daemon.visualSignal !== undefined ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-line-soft bg-ink-900/70 px-2 py-1.5 text-[10px]">
+                  <span className="shrink-0 text-faint">uiflowd visual-signal</span>
+                  <code className="truncate font-mono text-muted" title={visualSignalText(state.daemon.visualSignal)}>
+                    {visualSignalText(state.daemon.visualSignal)}
+                  </code>
+                </div>
+              ) : null}
               <div className="grid grid-cols-2 gap-1.5 pt-1">
                 <Button size="xs" variant="ghost" icon="cube" onClick={() => dispatch({ type: "setView", view: "avatars" })}>
                   Avatar Hub

@@ -522,6 +522,9 @@ function LedgerPanel() {
           </tbody>
         </table>
       </div>
+      <div className="border-t border-line-soft px-3.5 py-1.5 text-[10px] text-faint">
+        Showing the latest {recent.length} of {entries.length} entries · all {entries.length} entries are verified client-side
+      </div>
     </Panel>
   );
 }

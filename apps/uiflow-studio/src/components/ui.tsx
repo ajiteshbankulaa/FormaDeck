@@ -292,16 +292,6 @@ export function EmptyState({
   );
 }
 
-export function KeyHint({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="rounded border border-line bg-ink-800 px-1.5 py-0.5 font-mono text-[10px] text-muted">{children}</kbd>
-  );
-}
-
-export function Divider({ className }: { className?: string }) {
-  return <div className={cn("h-px w-full bg-line-soft", className)} />;
-}
-
 export function Stat({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: string; tone?: Tone }) {
   return (
     <div className="panel-inset px-3 py-2.5">

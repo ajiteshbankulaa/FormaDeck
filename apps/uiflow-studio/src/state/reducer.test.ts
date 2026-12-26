@@ -257,6 +257,9 @@ describe("studioReducer · mission control", () => {
     state = studioReducer(state, { type: "tick", at: AT });
     expect(state.swarm.leases.map((lease) => lease.id)).not.toContain("lease-c0ffee11");
     expect(state.swarm.leases).toHaveLength(4);
+    // claude-code is paused: its heartbeat and its lease TTL stay frozen while other leases tick down.
+    expect(state.swarm.leases.find((lease) => lease.id === "lease-4a91c2e0")?.ttlSecs).toBe(142);
+    expect(state.swarm.leases.find((lease) => lease.id === "lease-7c3f0b12")?.ttlSecs).toBe(95);
     expect(state.swarm.agents.find((agent) => agent.id === "claude-code")?.heartbeatAgeSec).toBe(pausedAge);
     const tickedAge = state.swarm.agents.find((agent) => agent.id === "codex-cli")?.heartbeatAgeSec ?? 0;
     expect(tickedAge).toBe((resumedAge + 1) % 10);
@@ -265,6 +268,21 @@ describe("studioReducer · mission control", () => {
     expect(state.ledger.entries.at(-1)).toMatchObject({ action: "escalation.resolved", decision: "deny" });
     expect(state.ledger.entries.at(-1)?.reason).toContain("timed out");
     expect(state.toasts.at(-1)?.tone).toBe("warn");
+  });
+
+  it("returns the same state when a tick changes nothing", () => {
+    let state = fresh();
+    state = {
+      ...state,
+      swarm: {
+        ...state.swarm,
+        agents: state.swarm.agents.map((agent) => ({ ...agent, paused: true, killed: false, alive: true })),
+        leases: [],
+      },
+      escalations: [],
+    };
+    const ticked = studioReducer(state, { type: "tick", at: AT });
+    expect(ticked).toBe(state);
   });
 });
 

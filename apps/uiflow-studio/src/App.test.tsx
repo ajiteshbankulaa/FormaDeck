@@ -186,6 +186,18 @@ describe("UX & Skills Workbench", () => {
     expect(screen.getAllByText("Auto-revoked")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Approve shim run-tests" })).toBeInTheDocument();
     expect(screen.getAllByTestId("toast").some((node) => node.textContent?.includes("auto-revoked"))).toBe(true);
+
+    // Chat code-block theme and terminal scrollback write through to the Live Demo canvas.
+    const codeTheme = screen.getByLabelText("Code block theme");
+    await user.clear(codeTheme);
+    await user.type(codeTheme, "tokyo-night");
+    fireEvent.change(screen.getByLabelText("Scrollback"), { target: { value: "8000" } });
+    expect(screen.getByText("8,000 lines")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Live Demo Studio" }));
+    expect(screen.getByText("scrollback 8,000")).toBeInTheDocument();
+    const chatCode = within(screen.getByTestId("chat-messages")).getByText("cargo test --workspace");
+    expect(chatCode.tagName).toBe("CODE");
+    expect(chatCode).toHaveStyle({ color: "#7aa2f7", backgroundColor: "#1a1b26" });
   });
 });
 
@@ -197,6 +209,15 @@ describe("Multi-Agent Mission Control", () => {
 
     expect(screen.getAllByTestId("unified-diff")).toHaveLength(3);
     expect(screen.getByText("3 pending")).toBeInTheDocument();
+
+    // The topology nests agents under their real parentId.
+    expect(screen.queryByTestId("agent-column-freebuff-worker")).toBeNull();
+    const claudeColumn = screen.getByTestId("agent-column-claude-code");
+    expect(within(claudeColumn).getByRole("button", { name: "Select agent claude-code" })).toBeInTheDocument();
+    const nestedWorker = screen.getByTestId("children-of-claude-code");
+    expect(within(nestedWorker).getByRole("button", { name: "Select agent freebuff-worker" })).toBeInTheDocument();
+    expect(screen.queryByTestId("children-of-codex-cli")).toBeNull();
+
     const first = screen.getByTestId("escalation-esc-7f3a91c2");
     const diff = within(first).getByTestId("unified-diff");
     expect(diff).toHaveTextContent("revoked");
@@ -279,6 +300,7 @@ describe("Safety, Policy & Audit", () => {
     await user.click(screen.getByRole("button", { name: "Verify ledger chain" }));
     expect(await screen.findByText(/Ledger verified · \d+ entries/)).toBeInTheDocument();
     expect(screen.queryByText("not run yet")).toBeNull();
+    expect(screen.getByText(/Showing the latest 8 of 10 entries/)).toBeInTheDocument();
     expect(screen.getByText("OSS")).toBeInTheDocument();
     expect(screen.getByText("Pro")).toBeInTheDocument();
     expect(screen.getByText("Team")).toBeInTheDocument();

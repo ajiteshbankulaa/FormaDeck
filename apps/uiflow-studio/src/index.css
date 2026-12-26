@@ -106,10 +106,6 @@
     @apply gap-1 rounded px-2 py-1 text-[11px];
   }
 
-  .chip {
-    @apply inline-flex items-center gap-1 rounded-full border border-line bg-ink-800/70 px-2 py-0.5 text-[10px] font-medium text-muted;
-  }
-
   .field {
     @apply w-full rounded-md border border-line bg-ink-900 px-2.5 py-1.5 text-xs text-fg placeholder:text-faint focus:border-accent/60 focus:outline-none;
   }
