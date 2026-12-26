@@ -2451,6 +2451,7 @@ name = "uiflow-app"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -2460,6 +2461,7 @@ dependencies = [
  "uiflow-core",
  "uiflow-engine",
  "uiflow-overlay",
+ "ureq",
 ]
 
 [[package]]

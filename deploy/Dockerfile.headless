@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+# FormaDeck headless daemon image (`uiflowd --headless`).
+#
+# Build (from the repository root):
+#   docker build -f deploy/Dockerfile.headless -t formadeck/uiflowd:headless .
+# Run:
+#   docker run --rm -v uiflow-data:/home/nonroot/.uiflow formadeck/uiflowd:headless
+#
+# The build uses `--no-default-features`, so the binary contains zero
+# GUI/tray/overlay dependencies. The loopback control API (127.0.0.1:17777) and
+# the IPC socket under UIFLOW_HOME stay container-local by contract; attach a
+# sidecar or share a network namespace instead of exposing the control port.
+# Pass `--policy https://.../org-policy.json` (or mount
+# /home/nonroot/.uiflow/policy/org-policy.json) for signed org-policy
+# enforcement; configured policies fail closed.
+
+# ---------- build stage ----------
+FROM rust:1-bookworm AS builder
+WORKDIR /build
+COPY . .
+RUN cargo build --release --locked -p uiflow-app --no-default-features --bin uiflowd \
+    && (strip target/release/uiflowd || true)
+
+# ---------- runtime stage ----------
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=builder /build/target/release/uiflowd /usr/local/bin/uiflowd
+COPY --from=builder /build/packs /usr/share/formadeck/packs
+ENV UIFLOW_HOME=/home/nonroot/.uiflow \
+    UIFLOW_PACKS_DIR=/usr/share/formadeck/packs \
+    RUST_LOG=info
+WORKDIR /home/nonroot
+EXPOSE 17777
+ENTRYPOINT ["/usr/local/bin/uiflowd", "--headless"]

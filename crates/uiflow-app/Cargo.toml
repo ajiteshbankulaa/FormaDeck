@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FormaDeck CLI and daemon entrypoint wiring all workspace crates."
+description = "FormaDeck CLI (`uiflow`) and daemon (`uiflowd`) entrypoint wiring all workspace crates."
+
+[features]
+default = ["desktop"]
+# Desktop mode adds the transparent companion overlay runtime (`uiflow-overlay`).
+# `--no-default-features` builds a headless-only daemon with zero GUI/tray deps.
+desktop = ["dep:uiflow-overlay"]
 
 [dependencies]
 uiflow-core.workspace = true
@@ -12,8 +18,18 @@ uiflow-engine.workspace = true
 uiflow-adapters.workspace = true
 uiflow-assets.workspace = true
 uiflow-control.workspace = true
-uiflow-overlay.workspace = true
+uiflow-overlay = { workspace = true, optional = true }
 tokio.workspace = true
 clap.workspace = true
 tracing.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[[bin]]
+name = "uiflow"
+path = "src/main.rs"
+
+[[bin]]
+name = "uiflowd"
+path = "src/bin/uiflowd.rs"
