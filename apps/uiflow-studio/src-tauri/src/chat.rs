@@ -329,7 +329,7 @@ fn run(
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             let (answered, error) = reader.join().map_err(|_| "Stream interrupted")?;
             let detail = errors.join().ok().flatten();
-            if status.success() && answered {
+            if status.success() && answered && error.is_none() {
                 return Ok(());
             }
             return Err(error

@@ -1,0 +1,1192 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Universal read-only session & workspace discovery across coding agents,
+//! editors, and user-added custom tool folders.
+//!
+//! Automatically syncs real project paths, latest summaries, smart question
+//! detection (`needs_reply`), and CLI resume capabilities for:
+//! Antigravity, Codex (CLI & Desktop), Claude Code, OpenCode, Gemini CLI,
+//! Cursor, VS Code, Windsurf, Freebuff, DeepAI Code, plus any custom source.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::bridge::{user_home_dir, SessionTranscriptEntry};
+
+const MAX_TOTAL_SESSIONS: usize = 40;
+const SEVEN_DAYS_SECS: u64 = 7 * 86_400;
+const ONE_DAY_SECS: u64 = 86_400;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSessionSource {
+    pub id: String,
+    pub name: String,
+    pub folder_path: String,
+    #[serde(default)]
+    pub project_hint: Option<String>,
+    #[serde(default)]
+    pub cli_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedAgentSession {
+    pub source: String,
+    pub session_id: String,
+    pub short_id: String,
+    pub project_path: Option<String>,
+    pub project_name: String,
+    pub status: String,
+    pub summary: String,
+    pub last_message: String,
+    pub needs_reply: bool,
+    pub resumable_cli: Option<String>,
+    pub updated_secs_ago: u64,
+    pub updated_at_ms: u64,
+    pub transcript_path: Option<String>,
+}
+
+fn truncate_text(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let mut out: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn short_id_of(id: &str) -> String {
+    let count = id.chars().count();
+    if count <= 8 {
+        id.to_string()
+    } else if id.contains('-') {
+        id.chars().take(8).collect()
+    } else {
+        id.chars().skip(count - 8).collect()
+    }
+}
+
+fn folder_basename(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn strip_verbatim(raw: String) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    raw
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(b) = u8::from_str_radix(hex, 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Convert a `file:///` URI or raw path string into a clean local path string.
+fn clean_workspace_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = if let Some(rest) = trimmed.strip_prefix("file:///") {
+        let dec = percent_decode(rest);
+        if dec.len() >= 2 && dec.as_bytes()[1] == b':' {
+            dec.replace('/', "\\")
+        } else {
+            format!("/{dec}")
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        trimmed.to_string()
+    };
+    let clean = strip_verbatim(decoded);
+    if clean.len() < 2 {
+        return None;
+    }
+    Some(clean)
+}
+
+fn read_head(path: &Path, max_bytes: usize) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; max_bytes];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn modified_times(path: &Path, now: SystemTime) -> Option<(u64, u64)> {
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let secs_ago = now.duration_since(modified).unwrap_or_default().as_secs();
+    let ms = modified
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    Some((secs_ago, ms))
+}
+
+fn strip_code_fences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Detect whether an assistant message is genuinely asking the user a question
+/// or awaiting input — strips fenced code blocks so `?` inside code never false-triggers.
+pub fn looks_like_question(text: &str) -> bool {
+    let cleaned = strip_code_fences(text);
+    let tail: Vec<&str> = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .take(5)
+        .collect();
+    if tail.is_empty() {
+        return false;
+    }
+    let phrases = [
+        "which option",
+        "would you like",
+        "should i",
+        "please confirm",
+        "let me know",
+        "choose one",
+        "waiting for your",
+        "do you want",
+    ];
+    for line in tail {
+        if line.contains('?') || line.contains('？') {
+            return true;
+        }
+        let lower = line.to_lowercase();
+        if phrases.iter().any(|p| lower.contains(p)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_text_from_value(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(arr) = val.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(Value::as_str) {
+                if !t.trim().is_empty() {
+                    parts.push(t.trim());
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(" "));
+        }
+    }
+    None
+}
+
+fn extract_workspace_from_json(val: &Value) -> Option<String> {
+    let pointers = [
+        "/payload/cwd",
+        "/cwd",
+        "/workspace",
+        "/directory",
+        "/projectRoot",
+        "/project_path",
+        "/projectPath",
+        "/folder",
+        "/workspacePath",
+        "/meta/cwd",
+    ];
+    for ptr in pointers {
+        if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+            if let Some(clean) = clean_workspace_path(s) {
+                return Some(clean);
+            }
+        }
+    }
+    if let Some(arr) = val
+        .pointer("/workspaceUris")
+        .or_else(|| val.pointer("/payload/workspaceUris"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if let Some(clean) = clean_workspace_path(s) {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_workspace_from_head(head: &str) -> Option<String> {
+    for line in head.lines().take(24) {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(ws) = extract_workspace_from_json(&val) {
+            return Some(ws);
+        }
+    }
+    // Lightweight fallback for Antigravity transcripts that embed `file:///...` URIs inline.
+    if let Some(idx) = head.find("file:///") {
+        let rest = &head[idx..];
+        let end = rest
+            .find(['"', '\'', ' ', '\n', '\r', ')', ']', '}'])
+            .unwrap_or(rest.len());
+        if let Some(clean) = clean_workspace_path(&rest[..end]) {
+            return Some(clean);
+        }
+    }
+    None
+}
+
+fn extract_session_id_from_head(head: &str) -> Option<String> {
+    for line in head.lines().take(12) {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        for ptr in ["/payload/id", "/sessionId", "/session_id", "/id"] {
+            if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                let t = s.trim();
+                if !t.is_empty() && t.len() <= 128 {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, String, bool) {
+    let mut last_assistant: Option<String> = None;
+    let mut fallback_step: Option<String> = None;
+    let mut is_assistant_latest = false;
+
+    for line in tail.lines().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind, "session_meta" | "turn_context") {
+            continue;
+        }
+        let role = val
+            .get("role")
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
+            .or_else(|| val.pointer("/message/role").and_then(Value::as_str))
+            .unwrap_or(kind);
+
+        let text = val
+            .pointer("/message/content")
+            .and_then(extract_text_from_value)
+            .or_else(|| val.pointer("/payload/message").and_then(extract_text_from_value))
+            .or_else(|| val.pointer("/payload/content").and_then(extract_text_from_value))
+            .or_else(|| val.get("content").and_then(extract_text_from_value))
+            .or_else(|| val.get("message").and_then(extract_text_from_value))
+            .or_else(|| val.get("summary").and_then(extract_text_from_value))
+            .or_else(|| val.get("toolSummary").and_then(extract_text_from_value))
+            .or_else(|| val.pointer("/args/toolSummary").and_then(extract_text_from_value))
+            .or_else(|| val.get("text").and_then(extract_text_from_value));
+
+        let Some(content) = text else {
+            continue;
+        };
+        let is_assistant = matches!(role, "assistant" | "model" | "agent_message")
+            || kind == "assistant";
+        if is_assistant && last_assistant.is_none() {
+            last_assistant = Some(content.clone());
+            if fallback_step.is_none() {
+                is_assistant_latest = true;
+            }
+        }
+        if fallback_step.is_none() {
+            fallback_step = Some(content);
+        }
+        if last_assistant.is_some() {
+            break;
+        }
+    }
+
+    let full = last_assistant
+        .or(fallback_step)
+        .unwrap_or_else(|| format!("{fallback_source} session active"));
+    let needs_reply = is_assistant_latest && looks_like_question(&full);
+    let summary = truncate_text(&full, 88);
+    let last_message = truncate_text(&full, 400);
+    (summary, last_message, needs_reply)
+}
+
+fn collect_files_by_ext(
+    dir: &Path,
+    depth: usize,
+    exts: &[&str],
+    max_age_secs: u64,
+    now: SystemTime,
+    out: &mut Vec<(u64, u64, PathBuf)>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files_by_ext(&path, depth - 1, exts, max_age_secs, now, out);
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if exts.iter().any(|e| *e == ext) {
+                if let Some((secs_ago, ms)) = modified_times(&path, now) {
+                    if secs_ago <= max_age_secs {
+                        out.push((secs_ago, ms, path));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_session(
+    source: &str,
+    session_id: String,
+    project_path: Option<String>,
+    fallback_project: &str,
+    summary: String,
+    last_message: String,
+    needs_reply: bool,
+    resumable_cli: Option<String>,
+    updated_secs_ago: u64,
+    updated_at_ms: u64,
+    transcript_path: Option<PathBuf>,
+) -> SyncedAgentSession {
+    let project_name = project_path
+        .as_deref()
+        .map(folder_basename)
+        .unwrap_or_else(|| fallback_project.to_string());
+    let status = if needs_reply {
+        "question"
+    } else if updated_secs_ago <= 120 {
+        "active"
+    } else {
+        "idle"
+    }
+    .to_string();
+    let short_id = short_id_of(&session_id);
+    SyncedAgentSession {
+        source: source.to_string(),
+        session_id,
+        short_id,
+        project_path,
+        project_name,
+        status,
+        summary,
+        last_message,
+        needs_reply,
+        resumable_cli,
+        updated_secs_ago,
+        updated_at_ms,
+        transcript_path: transcript_path.map(|p| strip_verbatim(p.display().to_string())),
+    }
+}
+
+fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let brain_dir = home.join(".gemini").join("antigravity").join("brain");
+    let Ok(entries) = fs::read_dir(&brain_dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let transcript = dir
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if !transcript.is_file() {
+            continue;
+        }
+        if let Some((secs_ago, ms)) = modified_times(&transcript, now) {
+            if secs_ago <= SEVEN_DAYS_SECS {
+                items.push((secs_ago, ms, transcript, entry.file_name().to_string_lossy().into_owned()));
+            }
+        }
+    }
+    items.sort_by_key(|a| a.0);
+    items
+        .into_iter()
+        .take(6)
+        .map(|(secs_ago, ms, transcript, id)| {
+            let head = read_head(&transcript, 12 * 1024).unwrap_or_default();
+            let tail = read_tail(&transcript, 24 * 1024).unwrap_or_default();
+            let project_path = extract_workspace_from_head(&head);
+            let (summary, last_message, needs_reply) =
+                extract_latest_from_jsonl(&tail, "Antigravity");
+            make_session(
+                "Antigravity",
+                id,
+                project_path,
+                "Antigravity",
+                summary,
+                last_message,
+                needs_reply,
+                None,
+                secs_ago,
+                ms,
+                Some(transcript),
+            )
+        })
+        .collect()
+}
+
+fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let root = home.join(".codex").join("sessions");
+    let mut files = Vec::new();
+    collect_files_by_ext(&root, 4, &["jsonl"], SEVEN_DAYS_SECS, now, &mut files);
+    files.sort_by_key(|a| a.0);
+    files
+        .into_iter()
+        .take(6)
+        .map(|(secs_ago, ms, path)| {
+            let head = read_head(&path, 8 * 1024).unwrap_or_default();
+            let tail = read_tail(&path, 24 * 1024).unwrap_or_default();
+            let project_path = extract_workspace_from_head(&head);
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("codex")
+                .to_string();
+            let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
+            let (summary, last_message, needs_reply) = extract_latest_from_jsonl(&tail, "Codex");
+            make_session(
+                "Codex",
+                session_id,
+                project_path,
+                "Codex",
+                summary,
+                last_message,
+                needs_reply,
+                Some("codex".to_string()),
+                secs_ago,
+                ms,
+                Some(path),
+            )
+        })
+        .collect()
+}
+
+fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let root = home.join(".claude").join("projects");
+    let mut files = Vec::new();
+    collect_files_by_ext(&root, 3, &["jsonl"], SEVEN_DAYS_SECS, now, &mut files);
+    files.sort_by_key(|a| a.0);
+    files
+        .into_iter()
+        .take(6)
+        .map(|(secs_ago, ms, path)| {
+            let head = read_head(&path, 8 * 1024).unwrap_or_default();
+            let tail = read_tail(&path, 24 * 1024).unwrap_or_default();
+            let project_path = extract_workspace_from_head(&head);
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("claude")
+                .to_string();
+            let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
+            let (summary, last_message, needs_reply) =
+                extract_latest_from_jsonl(&tail, "Claude Code");
+            make_session(
+                "Claude Code",
+                session_id,
+                project_path,
+                "Claude Code",
+                summary,
+                last_message,
+                needs_reply,
+                Some("claude".to_string()),
+                secs_ago,
+                ms,
+                Some(path),
+            )
+        })
+        .collect()
+}
+
+fn scan_opencode(home: &Path, local_appdata: Option<&Path>, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let mut files = Vec::new();
+    let mut roots = vec![home
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("storage")
+        .join("session")];
+    if let Some(la) = local_appdata {
+        roots.push(la.join("opencode").join("storage").join("session"));
+    }
+    for root in roots {
+        collect_files_by_ext(&root, 3, &["json"], SEVEN_DAYS_SECS, now, &mut files);
+    }
+    files.sort_by_key(|a| a.0);
+    files
+        .into_iter()
+        .take(5)
+        .filter_map(|(secs_ago, ms, path)| {
+            let raw = fs::read_to_string(&path).ok()?;
+            let val: Value = serde_json::from_str(&raw).ok()?;
+            let session_id = val
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))?;
+            let project_path = extract_workspace_from_json(&val);
+            let title = val
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("OpenCode session");
+            let updated_ms = val
+                .pointer("/time/updated")
+                .and_then(Value::as_u64)
+                .unwrap_or(ms);
+            let summary = truncate_text(title, 88);
+            Some(make_session(
+                "OpenCode",
+                session_id,
+                project_path,
+                "OpenCode",
+                summary.clone(),
+                summary,
+                false,
+                Some("opencode".to_string()),
+                secs_ago,
+                updated_ms,
+                Some(path),
+            ))
+        })
+        .collect()
+}
+
+fn scan_gemini(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let root = home.join(".gemini").join("tmp");
+    let mut files = Vec::new();
+    collect_files_by_ext(&root, 4, &["json"], SEVEN_DAYS_SECS, now, &mut files);
+    files.retain(|(_, _, p)| {
+        p.components()
+            .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("chats"))
+    });
+    files.sort_by_key(|a| a.0);
+    files
+        .into_iter()
+        .take(4)
+        .filter_map(|(secs_ago, ms, path)| {
+            let raw = fs::read_to_string(&path).ok()?;
+            let val: Value = serde_json::from_str(&raw).ok()?;
+            let project_path = extract_workspace_from_json(&val);
+            let session_id = val
+                .get("sessionId")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))?;
+            let last_msg = val
+                .get("messages")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().rev().find_map(|m| {
+                        let role = m.get("type").or_else(|| m.get("role")).and_then(Value::as_str)?;
+                        if matches!(role, "gemini" | "model" | "assistant") {
+                            m.get("content").and_then(extract_text_from_value)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or_else(|| "Gemini CLI session".to_string());
+            let needs_reply = looks_like_question(&last_msg);
+            Some(make_session(
+                "Gemini CLI",
+                session_id,
+                project_path,
+                "Gemini CLI",
+                truncate_text(&last_msg, 88),
+                truncate_text(&last_msg, 400),
+                needs_reply,
+                Some("gemini".to_string()),
+                secs_ago,
+                ms,
+                Some(path),
+            ))
+        })
+        .collect()
+}
+
+fn scan_editor_workspaces(app_data: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let editors = [
+        ("Cursor", "Cursor"),
+        ("VS Code", "Code"),
+        ("Windsurf", "Windsurf"),
+    ];
+    let mut out = Vec::new();
+    for (label, folder) in editors {
+        let storage = app_data.join(folder).join("User").join("workspaceStorage");
+        let Ok(entries) = fs::read_dir(&storage) else {
+            continue;
+        };
+        let mut ws_files = Vec::new();
+        for entry in entries.flatten() {
+            let ws_json = entry.path().join("workspace.json");
+            if !ws_json.is_file() {
+                continue;
+            }
+            if let Some((secs_ago, ms)) = modified_times(&ws_json, now) {
+                if secs_ago <= ONE_DAY_SECS {
+                    ws_files.push((secs_ago, ms, ws_json));
+                }
+            }
+        }
+        ws_files.sort_by_key(|a| a.0);
+        for (secs_ago, ms, ws_json) in ws_files.into_iter().take(4) {
+            let Ok(raw) = fs::read_to_string(&ws_json) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(project_path) = extract_workspace_from_json(&val) else {
+                continue;
+            };
+            let name = folder_basename(&project_path);
+            let id = ws_json
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("ws")
+                .to_string();
+            out.push(make_session(
+                label,
+                id,
+                Some(project_path),
+                &name,
+                format!("Workspace open in {label}"),
+                String::new(),
+                false,
+                (label == "Cursor").then(|| "cursor-agent".to_string()),
+                secs_ago,
+                ms,
+                None,
+            ));
+        }
+    }
+    out
+}
+
+fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let mut dirs: Vec<(&str, PathBuf)> = vec![("Freebuff", home.join(".freebuff"))];
+    if let Some(ad) = app_data {
+        dirs.push(("Freebuff", ad.join("@codebufffreebuff-desktop")));
+        dirs.push(("DeepAI Code", ad.join("deepai-code-desktop")));
+    }
+    let mut out = Vec::new();
+    for (label, root) in dirs {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_files_by_ext(&root, 3, &["jsonl", "json"], SEVEN_DAYS_SECS, now, &mut files);
+        files.retain(|(_, _, p)| {
+            let n = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            n.contains("session") || n.contains("chat") || n.contains("thread") || n.contains("history")
+        });
+        files.sort_by_key(|a| a.0);
+        for (secs_ago, ms, path) in files.into_iter().take(4) {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let head = read_head(&path, 8 * 1024).unwrap_or_default();
+            let tail = read_tail(&path, 24 * 1024).unwrap_or_default();
+            let project_path = extract_workspace_from_head(&head);
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session")
+                .to_string();
+            let (summary, last_message, needs_reply) = if ext == "jsonl" {
+                extract_latest_from_jsonl(&tail, label)
+            } else {
+                let s = serde_json::from_str::<Value>(&head)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("title")
+                            .or_else(|| v.get("summary"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| format!("{label} session"));
+                let q = looks_like_question(&s);
+                (truncate_text(&s, 88), truncate_text(&s, 400), q)
+            };
+            out.push(make_session(
+                label,
+                stem,
+                project_path,
+                label,
+                summary,
+                last_message,
+                needs_reply,
+                None,
+                secs_ago,
+                ms,
+                Some(path),
+            ));
+        }
+    }
+    out
+}
+
+/// Adaptive scanner for any user-added tool/agent/chat directory.
+pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<SyncedAgentSession> {
+    let root = PathBuf::from(src.folder_path.trim());
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let label = if src.name.trim().is_empty() {
+        "Custom Tool"
+    } else {
+        src.name.trim()
+    };
+    let mut files = Vec::new();
+    collect_files_by_ext(
+        &root,
+        3,
+        &["jsonl", "json", "log", "md"],
+        SEVEN_DAYS_SECS,
+        now,
+        &mut files,
+    );
+    files.sort_by_key(|a| a.0);
+
+    let cli_target = src
+        .cli_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| {
+            matches!(
+                *s,
+                "codex" | "claude" | "gemini" | "opencode" | "cursor-agent" | "copilot"
+            )
+        })
+        .map(str::to_string);
+
+    files
+        .into_iter()
+        .take(5)
+        .map(|(secs_ago, ms, path)| {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let head = read_head(&path, 8 * 1024).unwrap_or_default();
+            let tail = read_tail(&path, 24 * 1024).unwrap_or_default();
+            let detected_ws = extract_workspace_from_head(&head).or_else(|| {
+                src.project_hint
+                    .as_deref()
+                    .and_then(clean_workspace_path)
+            });
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session")
+                .to_string();
+            let (summary, last_message, needs_reply) = if ext == "jsonl" {
+                extract_latest_from_jsonl(&tail, label)
+            } else if ext == "json" {
+                if let Ok(val) = serde_json::from_str::<Value>(&tail) {
+                    let msg = val
+                        .get("title")
+                        .or_else(|| val.get("summary"))
+                        .or_else(|| val.get("message"))
+                        .and_then(extract_text_from_value)
+                        .unwrap_or_else(|| format!("{label}: {stem}"));
+                    let q = looks_like_question(&msg);
+                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q)
+                } else {
+                    let fallback = format!("{label}: {stem}");
+                    (fallback.clone(), fallback, false)
+                }
+            } else {
+                let last_lines: String = tail
+                    .lines()
+                    .rev()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(5)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let text = if last_lines.is_empty() {
+                    format!("{label}: {stem}")
+                } else {
+                    last_lines
+                };
+                let q = looks_like_question(&text);
+                (truncate_text(&text, 88), truncate_text(&text, 400), q)
+            };
+            make_session(
+                label,
+                stem,
+                detected_ws,
+                label,
+                summary,
+                last_message,
+                needs_reply,
+                cli_target.clone(),
+                secs_ago,
+                ms,
+                Some(path),
+            )
+        })
+        .collect()
+}
+
+/// Scan all built-in agents/editors plus user-configured custom sources.
+pub fn scan_all_sessions(custom_sources: Vec<CustomSessionSource>) -> Vec<SyncedAgentSession> {
+    let now = SystemTime::now();
+    let mut sessions = Vec::new();
+    if let Some(home) = user_home_dir() {
+        let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+        let local_appdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        sessions.extend(scan_antigravity(&home, now));
+        sessions.extend(scan_codex(&home, now));
+        sessions.extend(scan_claude(&home, now));
+        sessions.extend(scan_opencode(&home, local_appdata.as_deref(), now));
+        sessions.extend(scan_gemini(&home, now));
+        if let Some(ad) = app_data.as_deref() {
+            sessions.extend(scan_editor_workspaces(ad, now));
+        }
+        sessions.extend(scan_desktop_agent_dirs(&home, app_data.as_deref(), now));
+    }
+    for src in &custom_sources {
+        sessions.extend(scan_custom_source(src, now));
+    }
+
+    let mut seen = HashSet::new();
+    sessions.retain(|s| {
+        let key = format!(
+            "{}:{}:{}",
+            s.source.to_lowercase(),
+            s.session_id,
+            s.project_path.as_deref().unwrap_or("")
+        );
+        seen.insert(key)
+    });
+    sessions.sort_by_key(|s| s.updated_secs_ago);
+    sessions.truncate(MAX_TOTAL_SESSIONS);
+    sessions
+}
+
+/// Safely read the last 16 entries from a synced `.jsonl`, `.json`, `.log`, or `.md` session file.
+pub fn read_session_file(
+    raw_path: String,
+    custom_roots: Vec<String>,
+) -> Result<Vec<SessionTranscriptEntry>, String> {
+    let path = PathBuf::from(raw_path.trim());
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "jsonl" | "json" | "log" | "md") {
+        return Err("Unsupported session file type.".to_string());
+    }
+    let canon = path
+        .canonicalize()
+        .map_err(|_| "Session file not found.".to_string())?;
+    let mut allowed_roots = Vec::new();
+    if let Some(home) = user_home_dir() {
+        if let Ok(c) = home.canonicalize() {
+            allowed_roots.push(c);
+        }
+    }
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(v) = std::env::var_os(key) {
+            if let Ok(c) = PathBuf::from(v).canonicalize() {
+                allowed_roots.push(c);
+            }
+        }
+    }
+    for root in custom_roots {
+        if let Ok(c) = PathBuf::from(root.trim()).canonicalize() {
+            allowed_roots.push(c);
+        }
+    }
+    if !allowed_roots.iter().any(|r| canon.starts_with(r)) {
+        return Err("Session path is outside allowed user and custom folders.".to_string());
+    }
+
+    let tail = read_tail(&canon, 48 * 1024)
+        .ok_or_else(|| "Could not read session file.".to_string())?;
+    if ext == "jsonl" {
+        return Ok(crate::bridge::parse_transcript_tail(&tail, 16));
+    }
+    if ext == "json" {
+        if let Ok(val) = serde_json::from_str::<Value>(&tail) {
+            if let Some(arr) = val.get("messages").and_then(Value::as_array) {
+                let entries: Vec<SessionTranscriptEntry> = arr
+                    .iter()
+                    .filter_map(|m| {
+                        let role = m
+                            .get("role")
+                            .or_else(|| m.get("type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("msg")
+                            .to_string();
+                        let text = m.get("content").and_then(extract_text_from_value)?;
+                        Some(SessionTranscriptEntry {
+                            role,
+                            text: truncate_text(&text, 220),
+                            time: String::new(),
+                        })
+                    })
+                    .collect();
+                let start = entries.len().saturating_sub(16);
+                return Ok(entries[start..].to_vec());
+            }
+            if let Some(title) = val
+                .get("title")
+                .or_else(|| val.get("summary"))
+                .and_then(Value::as_str)
+            {
+                return Ok(vec![SessionTranscriptEntry {
+                    role: "session".to_string(),
+                    text: truncate_text(title, 220),
+                    time: String::new(),
+                }]);
+            }
+        }
+    }
+    let lines: Vec<SessionTranscriptEntry> = tail
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(16)
+        .map(|l| SessionTranscriptEntry {
+            role: "log".to_string(),
+            text: truncate_text(l, 220),
+            time: String::new(),
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_question_detection_handles_options_and_ignores_code_blocks() {
+        assert!(looks_like_question(
+            "Which option do you prefer?\n1. Keep monolith\n2. Split tabs"
+        ));
+        assert!(looks_like_question("Done updating config. Let me know how it looks."));
+        assert!(looks_like_question("Should I push these commits now"));
+        assert!(!looks_like_question(
+            "Updated helper:\n```ts\nconst x = flag ? 1 : 2;\n```\nAll tests passed."
+        ));
+        assert!(!looks_like_question("Build finished with 0 warnings."));
+    }
+
+    #[test]
+    fn scans_codex_claude_antigravity_and_custom_sources_with_real_project_paths() {
+        let base = std::env::temp_dir().join(format!(
+            "fd-sessions-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let now = SystemTime::now();
+
+        // Codex JSONL with real cwd and question followed by options.
+        let codex_dir = base.join(".codex").join("sessions").join("2026");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("rollout-abc123.jsonl"),
+            concat!(
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-99\",\"cwd\":\"C:\\\\dev\\\\alpha\"}}\n",
+                "{\"role\":\"assistant\",\"content\":\"Which branch should I target?\\n1. main\\n2. dev\"}\n"
+            ),
+        )
+        .unwrap();
+
+        // Claude Code JSONL with cwd and sessionId.
+        let claude_dir = base.join(".claude").join("projects").join("c--dev-beta");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("sess-42.jsonl"),
+            concat!(
+                "{\"cwd\":\"C:\\\\dev\\\\beta\",\"sessionId\":\"claude-42\"}\n",
+                "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"All checks passed.\"}]}}\n"
+            ),
+        )
+        .unwrap();
+
+        // Antigravity transcript with workspaceUris.
+        let ag_logs = base
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("conv-12345678")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&ag_logs).unwrap();
+        fs::write(
+            ag_logs.join("transcript.jsonl"),
+            concat!(
+                "{\"workspaceUris\":[\"file:///c%3A/dev/gamma\"]}\n",
+                "{\"role\":\"assistant\",\"message\":\"Finished refactor.\"}\n"
+            ),
+        )
+        .unwrap();
+
+        // Custom tool source folder with plain markdown log.
+        let custom_dir = base.join("custom-tool");
+        fs::create_dir_all(&custom_dir).unwrap();
+        fs::write(
+            custom_dir.join("notes.md"),
+            "Status ok\nWould you like me to deploy?\n",
+        )
+        .unwrap();
+
+        let codex = scan_codex(&base, now);
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].project_name, "alpha");
+        assert_eq!(codex[0].session_id, "codex-99");
+        assert_eq!(codex[0].resumable_cli.as_deref(), Some("codex"));
+        assert!(codex[0].needs_reply);
+        assert_eq!(codex[0].status, "question");
+
+        let claude = scan_claude(&base, now);
+        assert_eq!(claude.len(), 1);
+        assert_eq!(claude[0].project_name, "beta");
+        assert_eq!(claude[0].session_id, "claude-42");
+        assert_eq!(claude[0].resumable_cli.as_deref(), Some("claude"));
+        assert!(!claude[0].needs_reply);
+
+        let ag = scan_antigravity(&base, now);
+        assert_eq!(ag.len(), 1);
+        assert_eq!(ag[0].project_name, "gamma");
+        assert_eq!(ag[0].project_path.as_deref(), Some(r"c:\dev\gamma"));
+        assert!(ag[0].resumable_cli.is_none());
+
+        let custom = scan_custom_source(
+            &CustomSessionSource {
+                id: "my-tool".into(),
+                name: "MyAgent".into(),
+                folder_path: custom_dir.display().to_string(),
+                project_hint: Some(r"C:\dev\delta".into()),
+                cli_target: Some("opencode".into()),
+            },
+            now,
+        );
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].source, "MyAgent");
+        assert_eq!(custom[0].project_name, "delta");
+        assert_eq!(custom[0].resumable_cli.as_deref(), Some("opencode"));
+        assert!(custom[0].needs_reply);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

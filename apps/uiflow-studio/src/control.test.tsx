@@ -49,4 +49,6 @@ it("never routes an error or non-resumable answer as a question",()=>{
   expect(outcome(false,"Retry?",true)).toBe("failure");
   expect(outcome(true,"Retry?",false)).toBe("complete");
   expect(outcome(true,"Next? ",true)).toBe("question");
+  expect(outcome(true,"Which option?\n1. Keep\n2. Split",true)).toBe("question");
+  expect(outcome(true,"Done.\n```ts\nconst x = a ? b : c;\n```\nAll tests passed.",true)).toBe("complete");
 });

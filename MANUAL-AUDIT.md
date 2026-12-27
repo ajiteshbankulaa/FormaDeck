@@ -21,6 +21,10 @@ Use a disposable repository, a separate local account and test credentials. Reco
 4. Launch a task with a new worktree. Queue a dependent review. Failed or paused dependencies must not launch. Compare the exact selected output and destination before sending. Verify a second reviewer cannot launch the same task twice.
 5. Review [billing](apps/billing/server.mjs) independently. Sandbox checkout is a test harness. Before commercial use require authentication, verified subscription lifecycle webhooks, idempotent fulfillment, entitlement revocation and a hosted secure deployment.
 6. Check [license coverage](LICENSES) and dependency notices. Verify packaging and signing separately. The desktop development build is not a signed installer.
+7. Check [tool discovery](apps/uiflow-studio/src-tauri/src/connections.rs) and [Connections](apps/uiflow-studio/src/components/Connections.tsx). Try a running Freebuff window, a CLI-only installation, an extension without a CLI and a custom executable name. Verify clipboard writes require **Copy & focus** and no text is submitted automatically. Check each adapter with a signed-in and signed-out CLI.
+8. Check [Review](apps/uiflow-studio/src/components/Review.tsx) with staged, unstaged, ignored, binary, renamed, untracked and symlink files. Switch repositories while a patch is loading. Confirm the previous patch cannot enter a different file's draft. Inspect a diff for private data before attaching it.
+9. Exercise parallel runs and handoffs in a scratch workspace. Verify unique conversations, the eight-run ceiling, individual failures, provider-specific permissions and per-turn costs. Confirm question replies and handoffs use the intended directory.
+10. Check the [edge signal](apps/uiflow-studio/src/App.tsx), [sound](apps/uiflow-studio/src/lib/control.ts) and shortcut in both windows. Test muted audio, reduced motion, shortcut conflicts, cold restart and repeated requests. Verify sound and OS notification preferences work independently.
 
 ## Reproducible checks
 

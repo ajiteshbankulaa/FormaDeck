@@ -9,9 +9,12 @@ export async function installedAgents() {
 }
 
 export async function streamChat(
-  agent: QuickCommandTarget, prompt: string, cwd: string | undefined,
-  session: string | undefined, onEvent: (event: StreamEvent) => void,
-  options: { id: string; timeout: number; writable: boolean },
+  agent: QuickCommandTarget,
+  prompt: string,
+  cwd: string | undefined,
+  session: string | undefined,
+  onEvent: (event: StreamEvent) => void,
+  options: { id: string; timeout: number; writable: boolean; plan?: boolean; budget?: number },
 ) {
   if (!isTauriRuntime()) throw new Error("Open FormaDeck Desktop to connect a local agent.");
   const channel = new Channel<StreamEvent>();

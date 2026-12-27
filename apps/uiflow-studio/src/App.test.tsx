@@ -103,4 +103,21 @@ describe("FormaDeck Edge Command Rail", () => {
     });
     expect(await screen.findByText("git status", {selector: "pre"})).toBeInTheDocument();
   });
+
+  it("lets users add and remove custom tool/chat sources in Settings", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByLabelText("Rail settings"));
+
+    fireEvent.change(screen.getByLabelText("Source name"), { target: { value: "Aider" } });
+    fireEvent.change(screen.getByLabelText("Source folder"), { target: { value: "C:\\dev\\aider-logs" } });
+    fireEvent.change(screen.getByLabelText("Resume CLI"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByText("Add source"));
+
+    expect(await screen.findByText("Aider")).toBeVisible();
+    expect(localStorage.getItem("fd.customSources")).toContain("C:\\\\dev\\\\aider-logs");
+
+    fireEvent.click(screen.getByLabelText("Remove source Aider"));
+    await waitFor(() => expect(screen.queryByText("Aider")).toBeNull());
+  });
 });

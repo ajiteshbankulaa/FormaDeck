@@ -10,6 +10,7 @@ mod connections;
 mod supervisor;
 mod daemon;
 mod overlays;
+mod sessions;
 
 use serde_json::Value;
 use tauri::Manager;
@@ -54,12 +55,17 @@ async fn uiflow_ipc_snapshot() -> daemon::DaemonSnapshot {
 #[tauri::command]
 async fn uiflow_resolve_escalation(
     runtime: tauri::State<'_, bridge::BridgeRuntime>,
+    source: String,
     request_id: String,
     approved: bool,
     note: Option<String>,
 ) -> Result<Value, String> {
-    if let Some(res) = runtime.resolve_embedded_escalation(&request_id, approved, note.clone()) {
-        return res;
+    match source.as_str() {
+        "embedded" => return runtime
+            .resolve_embedded_escalation(&request_id, approved, note)
+            .unwrap_or_else(|| Err("Embedded request is no longer pending".into())),
+        "daemon" => {}
+        _ => return Err("Unknown approval source".into()),
     }
     match tauri::async_runtime::spawn_blocking(move || {
         daemon::resolve_escalation(&request_id, approved, note.as_deref())
@@ -105,6 +111,27 @@ async fn uiflow_session_transcript(
     tauri::async_runtime::spawn_blocking(move || bridge::session_transcript(source, session_id))
         .await
         .map_err(|err| format!("Session transcript task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_scan_all_sessions(
+    custom_sources: Option<Vec<sessions::CustomSessionSource>>,
+) -> Result<Vec<sessions::SyncedAgentSession>, String> {
+    let custom = custom_sources.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || sessions::scan_all_sessions(custom))
+        .await
+        .map_err(|err| format!("Session scan task failed: {err}"))
+}
+
+#[tauri::command]
+async fn uiflow_read_session_file(
+    path: String,
+    custom_roots: Option<Vec<String>>,
+) -> Result<Vec<bridge::SessionTranscriptEntry>, String> {
+    let roots = custom_roots.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || sessions::read_session_file(path, roots))
+        .await
+        .map_err(|err| format!("Session file task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -277,6 +304,8 @@ pub fn run() {
             uiflow_list_projects,
             uiflow_deployments_status,
             uiflow_session_transcript,
+            uiflow_scan_all_sessions,
+            uiflow_read_session_file,
             uiflow_run_quick_command,
             uiflow_docker_action,
             uiflow_focus_app,

@@ -78,6 +78,7 @@ pub fn notify_inbox(app: tauri::AppHandle, kind: String) -> Result<(), String> {
         "approval" => "An agent needs your decision. Open Inbox to review.",
         "question" => "An agent asked a question. Reply in Inbox.",
         "failure" => "A managed task failed. Check the activity log.",
+        "handoff" => "A follow-up task is ready for review in Inbox.",
         "complete" => "A managed task finished. Open Activity for details.",
         _ => return Err("Unknown notification".into()),
     };

@@ -206,4 +206,4 @@ html[data-theme="paper"] {
 .commit-row {padding:7px 0}
 .commit-row span {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container (max-width:365px) { .deck nav button {font-size:11px} .tools small,.change-count svg {display:none} .inbox-head {align-items:start} }
-@media (prefers-reduced-motion:reduce) { .edge .signal-shape {animation:none} }
+@media (prefers-reduced-motion:reduce) { .edge:not([data-signal=idle]) .signal-shape {animation:none} }

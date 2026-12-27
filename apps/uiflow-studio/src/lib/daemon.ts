@@ -193,6 +193,7 @@ export async function fetchDaemonSnapshot(): Promise<DaemonSnapshot> {
 }
 
 export async function resolveEscalationViaDaemon(
+  source: "embedded" | "daemon",
   requestId: string,
   approved: boolean,
   note?: string,
@@ -203,6 +204,7 @@ export async function resolveEscalationViaDaemon(
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("uiflow_resolve_escalation", {
+      source,
       requestId,
       approved,
       note: note && note.trim() ? note.trim() : null,
@@ -485,6 +487,63 @@ export async function openPopoutWindow(tab?: string): Promise<void> {
     await invoke("uiflow_open_popout", { tab: tab ?? null });
   } catch {
     // ignore
+  }
+}
+
+export interface CustomSessionSource {
+  id: string;
+  name: string;
+  folderPath: string;
+  projectHint?: string | null;
+  cliTarget?: string | null;
+}
+
+export interface SyncedAgentSession {
+  source: string;
+  sessionId: string;
+  shortId: string;
+  projectPath: string | null;
+  projectName: string;
+  status: "active" | "question" | "idle" | string;
+  summary: string;
+  lastMessage: string;
+  needsReply: boolean;
+  resumableCli: string | null;
+  updatedSecsAgo: number;
+  updatedAtMs: number;
+  transcriptPath: string | null;
+}
+
+export async function scanAllSessions(
+  customSources: CustomSessionSource[] = [],
+): Promise<SyncedAgentSession[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<SyncedAgentSession[]>("uiflow_scan_all_sessions", {
+      customSources,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function readSessionFile(
+  path: string,
+  customRoots: string[] = [],
+): Promise<{ ok: true; entries: SessionTranscriptEntry[] } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: "Desktop app required for transcripts." };
+  }
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const entries = await invoke<SessionTranscriptEntry[]>("uiflow_read_session_file", {
+      path,
+      customRoots,
+    });
+    return { ok: true, entries };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error, "Failed reading session file.") };
   }
 }
 

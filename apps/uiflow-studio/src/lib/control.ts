@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./daemon";
 
 export type Outcome = "question" | "failure" | "complete" | "approval";
-export type Policy = { timeout: number; writable: boolean; plan?:boolean; budget?:number };
+export type Policy = { timeout: number; writable: boolean; plan?: boolean; budget?: number };
 export const defaultPolicy: Policy = { timeout: 180, writable: false };
 
 let audio: AudioContext | undefined;
@@ -32,18 +32,61 @@ export async function attentionSound(failure = false, preview = false) {
   } catch { /* A blocked audio device must not interrupt approval delivery. */ }
 }
 
-export function notify(kind: Outcome) {
+export function notify(kind: Outcome | "handoff") {
   if (kind !== "complete" && isTauriRuntime()) void attentionSound(kind === "failure");
   if (!isTauriRuntime() || localStorage.getItem("fd.notify") === "off") return;
-  void invoke("notify_inbox", {kind}).catch(() => console.warn("Native notification unavailable"));
+  void invoke("notify_inbox", { kind }).catch(() => console.warn("Native notification unavailable"));
 }
+
 export function stopManaged(id?: string) {
-  return invoke<number>("stop_managed", {id: id ?? null});
+  return invoke<number>("stop_managed", { id: id ?? null });
 }
+
+const QUESTION_PHRASES = [
+  "which option",
+  "would you like",
+  "should i",
+  "please confirm",
+  "let me know",
+  "choose one",
+  "waiting for your",
+  "do you want",
+];
+
+function stripCodeFences(text: string): string {
+  let out = "";
+  let inFence = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) out += line + "\n";
+  }
+  return out;
+}
+
+/** Smart question detection shared across managed and external agent chats. */
+export function looksLikeQuestion(text: string): boolean {
+  const cleaned = stripCodeFences(text);
+  const tail = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-5);
+  for (const line of tail) {
+    if (line.includes("?") || line.includes("？")) return true;
+    const lower = line.toLowerCase();
+    if (QUESTION_PHRASES.some((phrase) => lower.includes(phrase))) return true;
+  }
+  return false;
+}
+
 export function outcome(ok: boolean, text: string, resumable: boolean): Outcome {
   if (!ok) return "failure";
-  return resumable && /[?？]\s*$/.test(text) ? "question" : "complete";
+  return resumable && looksLikeQuestion(text) ? "question" : "complete";
 }
+
 export const statusLabel = {
   question: "Needs reply", failure: "Failed", complete: "Completed", approval: "Approval",
   running: "Running", stopped: "Stopped",
