@@ -14,6 +14,11 @@ use serde_json::Value;
 use tauri::Manager;
 
 #[tauri::command]
+fn pending_requests(runtime: tauri::State<'_, bridge::BridgeRuntime>) -> Vec<Value> {
+    runtime.pending_escalations()
+}
+
+#[tauri::command]
 async fn uiflow_ipc_snapshot() -> daemon::DaemonSnapshot {
     match tauri::async_runtime::spawn_blocking(daemon::snapshot).await {
         Ok(snapshot) => snapshot,
@@ -236,6 +241,8 @@ pub fn run() {
             chat::stream_chat,
             supervisor::notify_inbox,
             supervisor::stop_managed,
+            supervisor::active_runs,
+            pending_requests,
             uiflow_ipc_snapshot,
             uiflow_resolve_escalation,
             uiflow_live_activity,

@@ -44,6 +44,8 @@ import { Icon, type IconName } from "./icons";
 
 import { installedAgents, streamChat } from "../lib/chat";
 
+import { ReviewHandoff, type Handoff } from "./Handoff";
+import { invoke } from "@tauri-apps/api/core";
 import { defaultPolicy, notify, outcome, statusLabel, stopManaged, type Policy } from "../lib/control";
 
 interface LiveQuestion {
@@ -137,7 +139,7 @@ function folderName(path: string): string {
 function mapPendingList(raw: unknown[] | undefined, source: "embedded" | "daemon"): LiveQuestion[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((item, idx) => {
+    .map((item) => {
       if (!item || typeof item !== "object") return null;
       const obj = item as Record<string, unknown>;
       const req = (obj.request && typeof obj.request === "object"
@@ -151,7 +153,8 @@ function mapPendingList(raw: unknown[] | undefined, source: "embedded" | "daemon
           ? req.request_id
           : typeof req.id === "string"
             ? req.id
-            : `esc-${source}-${idx}`;
+            : "";
+      if (!id) return null;
       return {
         id,
         agent:
@@ -218,7 +221,7 @@ export function CommandRail({
 
   // Live data
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
-  const [activeRepoRoot, setActiveRepoRoot] = useState<string | null>(null);
+  const [activeRepoRoot, setActiveRepoRoot] = useState<string | null>(() => loadChatThreads().find(t => t.id === localStorage.getItem("fd.thread"))?.cwd ?? null);
   const [activity, setActivity] = useState<LiveActivitySnapshot | null>(null);
   const [questions, setQuestions] = useState<LiveQuestion[]>([]);
   const [replyNotes, setReplyNotes] = useState<Record<string, string>>({});
@@ -240,6 +243,7 @@ export function CommandRail({
   const [selectedSession, setSelectedSession] = useState<LiveAgentSession | null>(null);
   const [transcript, setTranscript] = useState<SessionTranscriptEntry[]>([]);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const persisted = useRef(new Map<string, ChatThread>());
   const [threads, setThreads] = useState<ChatThread[]>(() => loadChatThreads());
   const [activeThreadId, setActiveThreadId] = useState<string>(() => localStorage.getItem("fd.thread") ?? threads[0]?.id ?? "");
   const [chatInput, setChatInput] = useState("");
@@ -247,23 +251,46 @@ export function CommandRail({
   const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
   const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") === "true");
   const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
+  const [dependency, setDependency] = useState("");
+  const [queue, setQueue] = useState<Record<string,Handoff>>(() => {
+    try { return JSON.parse(localStorage.getItem("fd.queue") || "{}") ?? {}; } catch { return {}; }
+  });
+  const changeQueue = (id:string, item:Handoff | null) => {
+    const next = {...queue};
+    if (item) next[id] = item;
+    else delete next[id];
+    localStorage.setItem("fd.queue",JSON.stringify(next));
+    setQueue(next);
+  };
+  const readyCount = Object.values(queue).filter(item => !item.paused && threads.some(t => t.id === item.parent && t.state === "complete")).length;
   const [policy, setPolicy] = useState<Policy>(defaultPolicy);
   const [confirmStop, setConfirmStop] = useState(false);
   const [notifications, setNotifications] = useState(() => localStorage.getItem("fd.notify") !== "off");
   const managed = threads.filter(t => t.state === "running" && t.target !== "shell");
   const waiting = threads.filter(t => t.state === "question" && !t.seen);
   const failures = threads.filter(t => t.state === "failure" && !t.seen);
-  const attentionCount = questions.length + waiting.length + failures.length;
+  const attentionCount = readyCount + questions.length + waiting.length + failures.length;
   const chatSending = threads.some(t => t.id === activeThreadId && t.state === "running");
   useEffect(() => {
-    onAttention?.({waiting: waiting.length, running: managed.length, failed: failures.length});
-  }, [waiting.length, managed.length, failures.length, onAttention]);
+    onAttention?.({waiting: waiting.length + readyCount + questions.length, running: managed.length, failed: failures.length});
+  }, [waiting.length, readyCount, questions.length, managed.length, failures.length, onAttention]);
   const [installed, setInstalled] = useState<QuickCommandTarget[]>([]);
   const scan = () => void installedAgents().then(setInstalled).catch(() => setToast("Scan failed"));
   useEffect(() => { if (chatSettings) scan(); }, [chatSettings]);
   useEffect(() => {
     const sync = (event: StorageEvent) => {
-      if (event.key === CHAT_STORAGE_KEY) setThreads(loadChatThreads());
+      if (event.key === CHAT_STORAGE_KEY) {
+        const incoming = loadChatThreads();
+        setThreads(current => {
+          const combined = new Map(current.map(t => [t.id,t]));
+          for (const t of incoming) {
+            const local = combined.get(t.id);
+            if (!local || (t.updated ?? 0) > (local.updated ?? 0)) combined.set(t.id,t);
+          }
+          return [...combined.values()];
+        });
+      }
+      if (event.key === "fd.queue") setQueue(JSON.parse(event.newValue || "{}"));
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -288,7 +315,18 @@ export function CommandRail({
   }, [activeTab, enabledTabs, visibleTabs]);
 
   useEffect(() => {
-    if (!saveChatThreads(threads)) setToast("Storage full. Chats may not persist.");
+    const changes = threads.filter(t => persisted.current.get(t.id) !== t);
+    if (!changes.length) return;
+    const stored = localStorage.getItem(CHAT_STORAGE_KEY) ? loadChatThreads() : [];
+    const merged = new Map(stored.map(t => [t.id,t]));
+    for (const t of changes) {
+      if ((merged.get(t.id)?.updated ?? 0) <= (t.updated ?? 0)) merged.set(t.id,t);
+    }
+    const sorted = [...merged.values()].sort((a,b) => (b.updated ?? 0) - (a.updated ?? 0));
+    if (JSON.stringify(sorted) !== localStorage.getItem(CHAT_STORAGE_KEY) && !saveChatThreads(sorted)) {
+      setToast("Storage full. Chats may not persist.");
+    }
+    persisted.current = new Map(threads.map(t => [t.id,t]));
   }, [threads]);
 
   const activeThread = useMemo(
@@ -315,20 +353,49 @@ export function CommandRail({
 
   const refreshLive = useCallback(async () => {
     const live = await fetchLiveActivity();
-    let merged: LiveQuestion[] = [];
     if (live) {
       setActivity(live);
-      merged = mapPendingList(live.pendingEscalations, "embedded");
-      setActiveRepoRoot((cur) => cur ?? live.git?.root ?? null);
+      setActiveRepoRoot(cur => cur ?? live.git?.root ?? null);
     }
-    const snap = await fetchDaemonSnapshot();
-    if (snap.connected && Array.isArray(snap.pending)) {
-      const seen = new Set(merged.map((q) => q.id));
-      for (const q of mapPendingList(snap.pending, "daemon")) {
-        if (!seen.has(q.id)) merged.push(q);
+  }, []);
+
+  // Poll the approval brokers independently from expensive process discovery.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let timer: number;
+    let known = new Set<string>();
+    const poll = async () => {
+      try {
+        const [embedded, snap] = await Promise.all([
+          invoke<unknown[]>("pending_requests"), fetchDaemonSnapshot()
+        ]);
+        if (disposed) return;
+        const requests = new Map<string, LiveQuestion>();
+        for (const q of [...mapPendingList(snap.pending, "daemon"), ...mapPendingList(embedded, "embedded")]) {
+          requests.set(q.id, q);
+        }
+        if (mode === "rail" && [...requests.keys()].some(id => !known.has(id))) notify("approval");
+        known = new Set(requests.keys());
+        setQuestions([...requests.values()]);
+      } catch {
+        if (!disposed) setToast("Approval feed unavailable");
+      } finally {
+        if (!disposed) timer = window.setTimeout(poll, 3500);
       }
-    }
-    setQuestions(merged);
+    };
+    void poll();
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [mode]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const previous = threads.filter(t => t.state === "running").map(t => t.id);
+    if (!previous.length) return;
+    void invoke<string[]>("active_runs").then(ids => {
+      setThreads(prev => prev.map(t => t.state === "running" && previous.includes(t.id) && !ids.includes(t.id)
+        ? {...t, state:"stopped", detail:"Interrupted", updated:Date.now()} : t));
+    }).catch(() => setToast("Unable to verify active runs"));
   }, []);
 
   const refreshProjects = useCallback(async () => {
@@ -353,16 +420,20 @@ export function CommandRail({
 
   useEffect(() => {
     if (hidden) return;
-    void refreshLive();
+    let disposed = false;
+    let timer: number;
+    const poll = async () => {
+      await refreshLive();
+      if (!disposed) timer = window.setTimeout(poll, 10000);
+    };
+    void poll();
     void refreshProjects();
-    const timer = window.setInterval(() => void refreshLive(), 4500);
-    return () => window.clearInterval(timer);
+    return () => { disposed = true; window.clearTimeout(timer); };
   }, [hidden, refreshLive, refreshProjects]);
 
   useEffect(() => {
     if (hidden) return;
     if (activeTab === "projects") {
-      void refreshProjects();
       void refreshGit(activeRepoRoot);
     } else if (activeTab === "deploy") {
       void refreshDeployments(activeRepoRoot);
@@ -572,6 +643,13 @@ export function CommandRail({
   const handleSpawnTask = async (e: FormEvent) => {
     e.preventDefault();
     if (!spawnPrompt.trim()) return;
+    if (dependency) {
+      changeQueue(crypto.randomUUID(), {parent: dependency, target: spawnTarget, prompt: spawnPrompt.trim(), paused:false});
+      setDependency("");
+      setSpawnPrompt("");
+      setShowSpawn(false);
+      return;
+    }
     let cwd = activeRepoRoot ?? undefined;
     if (spawnBranch.trim()) {
       setBusyKey("spawn");
@@ -1300,21 +1378,22 @@ export function CommandRail({
             {activeTab === "tasks" ? (
               <div className={cn("divide-y", divideCls)}>
                 <section className="inbox-head">
-                  <div><h2>{attentionCount ? attentionCount + " need attention" : "All caught up"}</h2>
+                  <div><h2>{attentionCount ? attentionCount === 1 ? "1 needs attention" : attentionCount + " need attention" : "All caught up"}</h2>
                     <small>{managed.length} managed runs · {activity?.agentSessions.filter(s => s.status === "active").length ?? 0} active sessions detected</small>
                   </div>
-                  <button className="primary" onClick={() => { setShowSpawn(v => !v); setPolicy(defaultPolicy); }}>＋ New task</button>
+                  <button className="primary" onClick={() => { setShowSpawn(v => !v); setPolicy(defaultPolicy); }}>{showSpawn ? "Cancel" : "＋ New task"}</button>
                 </section>
-                {[...waiting, ...failures].map(t => (
+                {!showSpawn && [...waiting, ...failures].map(t => (
                   <section key={t.id} className="request">
                     <div className="between"><b>{t.target} · {t.state === "question" ? "Question" : "Failed"}</b>
-                      <button onClick={() => setThreads(prev => prev.map(row => row.id === t.id ? {...row, seen:true} : row))}>Dismiss</button></div>
+                      <button onClick={() => setThreads(prev => prev.map(row => row.id === t.id ? {...row, seen:true, updated:Date.now()} : row))}>Dismiss</button></div>
                     <small>{t.cwd ?? t.title}</small>
                     <p>{t.messages[t.messages.length - 1]?.text}</p>
                     {t.state === "question" ? <form onSubmit={e => {
                       e.preventDefault();
                       const answer = replyNotes[t.id]?.trim();
                       if (!answer || !t.session) return;
+                      if (t.cwd !== (activeRepoRoot ?? undefined) && !t.cwd) {flash("Return to the original workspace first.");return;}
                       setReplyNotes(prev => ({...prev, [t.id]:""}));
                       setActiveRepoRoot(t.cwd ?? null);
                       void dispatchMessage(answer,t.target,t.cwd,t);
@@ -1326,6 +1405,20 @@ export function CommandRail({
                     </form> : <button onClick={() => openThread(t)}>View conversation →</button>}
                   </section>
                 ))}
+                {!showSpawn && Object.entries(queue).map(([key,item]) => {
+                  const parent = threads.find(t => t.id === item.parent);
+                  return <ReviewHandoff key={key} item={item} parent={parent}
+                    change={value => changeQueue(key,value)}
+                    launch={prompt => {
+                      if (!parent?.cwd || parent.state !== "complete" || localStorage.getItem("fd.queue") !== JSON.stringify(queue)) {
+                        flash("Check the original workspace and queue before launching.");
+                        return;
+                      }
+                      changeQueue(key,null);
+                      setActiveRepoRoot(parent.cwd);
+                      void dispatchMessage(prompt,item.target,parent.cwd,undefined,true);
+                    }}/>;
+                })}
                 {/* Pending approvals */}
                 <section className="px-3 py-2">
                   <div className="mb-1.5 flex items-center justify-between">
@@ -1348,6 +1441,7 @@ export function CommandRail({
                           ))}
                         </select>
                         <input
+                          disabled={Boolean(dependency)}
                           value={spawnBranch}
                           onChange={(e) => setSpawnBranch(e.target.value)}
                           placeholder="Optional new branch"
@@ -1360,7 +1454,14 @@ export function CommandRail({
                         placeholder="Describe the task…"
                         className={cn("w-full rounded border bg-transparent px-2 py-1 text-[13px]", borderCls)}
                       />
-                      <div className="between">
+                      <label className="between">Start
+                        <select aria-label="Task dependency" value={dependency} onChange={e => {setDependency(e.target.value);setPolicy(defaultPolicy);setSpawnBranch("");}}>
+                          <option value="">Now</option>
+                          {threads.filter(t => t.cwd && t.target !== "shell" && (t.state === "running" || t.state === "complete" || t.state === "question")).map(t =>
+                            <option key={t.id} value={t.id}>After {t.target} · {t.title}</option>)}
+                        </select>
+                      </label>
+                      {!dependency && <div className="between">
                         <select aria-label="Task access" disabled={spawnTarget !== "codex"} value={spawnTarget === "codex" ? String(policy.writable) : "cli"}
                           onChange={e => setPolicy({...policy, writable:e.target.value === "true"})}>
                           {spawnTarget === "codex" ? <><option value="false">Read only</option><option value="true">Workspace write</option></> : <option value="cli">CLI policy</option>}
@@ -1368,14 +1469,14 @@ export function CommandRail({
                         <select aria-label="Runtime limit" value={policy.timeout} onChange={e => setPolicy({...policy,timeout:Number(e.target.value)})}>
                           {[1,3,10,30].map(n => <option key={n} value={60*n}>{n} min limit</option>)}
                         </select>
-                      </div>
-                      <p className="detail">{spawnTarget === "codex" ? "Applies to this Codex session, including replies." : "File and network access follow your local CLI configuration."}</p>
+                      </div>}
+                      <p className="detail">{dependency ? "Review before launch in the parent workspace. No automatic sharing." : spawnTarget === "codex" ? "Applies to this Codex session, including replies." : "File and network access follow your local CLI configuration."}</p>
                       <button
                         type="submit"
                         disabled={busyKey === "spawn" || !spawnPrompt.trim()}
                         className={cn("w-full rounded py-1 text-[12px] font-medium text-[#0b0d11] disabled:opacity-40", accentLine)}
                       >
-                        Run Task
+                        {dependency ? "Queue for review" : "Run Task"}
                       </button>
                     </form>
                   ) : null}
@@ -1385,8 +1486,8 @@ export function CommandRail({
                     <div className="space-y-2">
                       {questions.map((q) => (
                         <div key={q.id} className={cn("space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
-                          <div className="flex items-center justify-between text-[12px]">
-                            <span className="font-semibold text-[#f5b955]">{q.agent}</span>
+                          <div className="space-y-1 break-words text-[12px]">
+                            <span className="block font-semibold text-[#f5b955]">{q.agent}</span>
                             <span className={cn("font-mono text-[12px]", mutedCls)}>{q.detail}</span>
                           </div>
                           <p className="text-[13px] leading-snug">{q.question}</p>
@@ -1440,7 +1541,7 @@ export function CommandRail({
                 {/* Active terminal tasks */}
                 <section className="px-3 py-2">
                   <div className={cn("mb-1.5 text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
-                    Running ({activity?.terminalTasks.length ?? 0})
+                    Observed terminals ({activity?.terminalTasks.length ?? 0})
                   </div>
                   {(activity?.terminalTasks.length ?? 0) === 0 ? (
                     <p className={cn("text-[13px]", mutedCls)}>No active terminal builds.</p>
@@ -1473,6 +1574,7 @@ export function CommandRail({
               <div className={cn("divide-y", divideCls)}>
                 <section className="px-3 py-2">
                   <h3>Recent runs</h3>
+                  <p className="detail">{threads.filter(t => t.state === "complete").length} completed threads · {threads.flatMap(t => t.messages).reduce((n,m) => n + (m.tokens ?? 0),0).toLocaleString()} reported output tokens</p>
                   {threads.filter(t => t.updated).sort((a,b) => b.updated! - a.updated!).map(t =>
                     <button key={t.id} className="run-row" onClick={() => openThread(t)}>
                       <span><b>{t.target} · {t.state && statusLabel[t.state]}</b><small>{t.title}</small></span>
@@ -1682,6 +1784,7 @@ export function CommandRail({
                 }}
                 placeholder={chatTarget === "shell" ? "Run a local shell command…" : "Ask " + chatTarget + " about your project…"} />
               <div className="tools">
+                {activeThread?.target === chatTarget && activeThread?.policy?.writable && <strong className="text-amber-400">Write</strong>}
                 <select aria-label="Target agent" disabled={chatSending} value={chatTarget} onChange={e => setChatTarget(e.target.value as QuickCommandTarget)}>
                   {TARGET_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                 </select>

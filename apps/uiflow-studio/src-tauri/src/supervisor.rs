@@ -60,6 +60,12 @@ impl Drop for Lease {
 }
 
 #[tauri::command]
+pub fn active_runs(state: tauri::State<'_, Registry>) -> Result<Vec<String>, String> {
+    let runs = state.0.lock().map_err(|_| "Supervisor unavailable")?;
+    Ok(runs.keys().cloned().collect())
+}
+
+#[tauri::command]
 pub fn stop_managed(
     state: tauri::State<'_, Registry>,
     id: Option<String>,
@@ -86,6 +92,24 @@ pub fn notify_inbox(app: tauri::AppHandle, kind: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn stops_a_real_group_without_affecting_another() {
+        use command_group::CommandGroup;
+        use std::process::{Command, Stdio};
+        let spawn = || Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .group().kill_on_drop(true).creation_flags(0x08000000).spawn().unwrap();
+        let mut first = spawn();
+        let mut second = spawn();
+        first.kill().unwrap();
+        assert!(!first.wait().unwrap().success());
+        assert!(second.try_wait().unwrap().is_none());
+        second.kill().unwrap();
+        second.wait().unwrap();
+    }
+
     #[test]
     fn stops_only_registered_runs() {
         let r = Registry::default();

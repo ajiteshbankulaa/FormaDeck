@@ -11,11 +11,11 @@ describe("FormaDeck Edge Command Rail", () => {
     render(<App />);
     const handle = screen.getByTestId("edge-handle");
     expect(handle).toBeInTheDocument();
-    expect(screen.queryByTestId("command-rail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("command-rail")).not.toBeVisible();
 
     fireEvent.mouseEnter(handle);
 
-    expect(await screen.findByTestId("command-rail")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("command-rail")).toBeVisible());
     expect(screen.getByTestId("rail-tab-projects")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-chats")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-tasks")).toBeInTheDocument();
@@ -26,6 +26,7 @@ describe("FormaDeck Edge Command Rail", () => {
     render(<App />);
     const edge = screen.getByTestId("edge-handle");
     fireEvent.mouseEnter(edge);
+    await waitFor(() => expect(screen.getByTestId("command-rail")).toBeVisible());
     const input = await screen.findByLabelText("Message");
     fireEvent.focus(input);
     fireEvent.change(input, {target:{value:"keep me"}});

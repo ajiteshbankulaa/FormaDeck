@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
 
-import { notify } from "./lib/control";
-import { fetchDaemonSnapshot, fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -15,14 +14,11 @@ export function App() {
   const [prefs, setPrefs] = useState<RailPreferences>(() => loadRailPreferences());
   const [stage, setStage] = useState<"collapsed" | "closing" | "expanded">("collapsed");
   const expanded = stage === "expanded";
-  const [mounted, setMounted] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<RailTabId>("tasks");
-  const [alerts, setAlerts] = useState(0);
   const [attention, setAttention] = useState({ waiting: 0, running: 0, failed: 0 });
-  const count = alerts + attention.waiting + attention.failed;
+  const count = attention.waiting + attention.failed;
   const hasAlerts = count > 0;
-  const [hasWork, setHasWork] = useState(false);
   const leaveTimer = useRef<number | null>(null);
 
   const { config } = prefs;
@@ -43,29 +39,6 @@ export function App() {
     })();
   }, []);
 
-  // Poll tiny status dot state while collapsed.
-  useEffect(() => {
-    let disposed = false;
-    let timer: number;
-    const seen = new Set<string>();
-    const poll = async () => {
-      const [live, snap] = await Promise.all([fetchLiveActivity(), fetchDaemonSnapshot()]);
-      if (disposed) return;
-      const pending = [...(live?.pendingEscalations ?? []), ...(snap.pending ?? [])];
-      const ids = new Set(pending.map(item => {
-        const row = item as {request?: {request_id?: string}; request_id?: string; id?: string};
-        return row?.request?.request_id ?? row?.request_id ?? row?.id;
-      }).filter((id): id is string => Boolean(id)));
-      if ([...ids].some(id => !seen.has(id))) notify("approval");
-      ids.forEach(id => seen.add(id));
-      setAlerts(ids.size);
-      setHasWork(Boolean(live?.agentSessions.some(s => s.status === "active")));
-      timer = window.setTimeout(poll, 4500);
-    };
-    void poll();
-    return () => { disposed = true; window.clearTimeout(timer); };
-  }, []);
-
   const clearLeaveTimer = () => {
     if (leaveTimer.current !== null) {
       window.clearTimeout(leaveTimer.current);
@@ -78,7 +51,6 @@ export function App() {
   const openRail = useCallback((tab?: RailTabId) => {
     clearLeaveTimer();
     if (tab) setActiveTab(tab);
-    setMounted(true);
     setStage("expanded");
     void setRailExpanded(true);
   }, []);
@@ -110,7 +82,7 @@ export function App() {
 
   const statusDot = attention.failed ? "bg-red-400" : hasAlerts
     ? "bg-[#f5b955] animate-pulse"
-    : hasWork || attention.running
+    : attention.running
       ? "bg-violet-400 animate-pulse"
       : isLight
         ? "bg-[#8d9489]"
@@ -163,7 +135,7 @@ export function App() {
       }}
     >
       {handleEl}
-      {mounted ? (
+
         <CommandRail
           mode="rail"
           onAttention={setAttention}
@@ -176,7 +148,6 @@ export function App() {
           onTogglePin={() => setPinned((p) => !p)}
           onClose={closeRail}
         />
-      ) : null}
     </div>
   );
 }
