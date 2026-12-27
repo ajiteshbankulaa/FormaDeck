@@ -7,14 +7,14 @@ describe("FormaDeck Edge Command Rail", () => {
     window.localStorage.clear();
   });
 
-  it("renders collapsed edge handle by default and previews on hover and expands on click", async () => {
+  it("renders collapsed edge handle by default and expands directly on hover", async () => {
     render(<App />);
     const handle = screen.getByTestId("edge-handle");
     expect(handle).toBeInTheDocument();
     expect(screen.queryByTestId("command-rail")).not.toBeInTheDocument();
 
     fireEvent.mouseEnter(handle);
-    fireEvent.click(screen.getByText("Open workspace"));
+
     expect(await screen.findByTestId("command-rail")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-projects")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-chats")).toBeInTheDocument();
@@ -31,7 +31,7 @@ describe("FormaDeck Edge Command Rail", () => {
     fireEvent.click(screen.getByLabelText("Chat settings"));
     fireEvent.click(screen.getByLabelText("Large chat text"));
     fireEvent.click(toggle);
-    expect(screen.getByTestId("command-rail")).not.toBeVisible();
+    await waitFor(() => expect(screen.getByTestId("command-rail")).not.toBeVisible());
     fireEvent.click(toggle);
     expect(await screen.findByLabelText("Message")).toHaveValue("draft");
     expect(screen.getByTestId("rail-tab-chats")).toHaveAttribute("aria-selected", "true");
@@ -86,6 +86,6 @@ describe("FormaDeck Edge Command Rail", () => {
     await waitFor(() => {
       expect(screen.getByTestId("rail-tab-chats")).toHaveAttribute("aria-selected", "true");
     });
-    expect(await screen.findByText("git status")).toBeInTheDocument();
+    expect(await screen.findByText("git status", {selector: "pre"})).toBeInTheDocument();
   });
 });

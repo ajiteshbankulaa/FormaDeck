@@ -116,8 +116,26 @@ html[data-theme="paper"] {
 [data-theme=paper] .chat-options { background:white }
 .chat-options label { margin:10px 0; cursor:pointer }
 .chat-options input { accent-color:var(--fd-accent); width:16px; height:16px }
-.peek { width:300px; height:232px; padding:20px; border-radius:15px; border:1px solid var(--line) }
-.peek p { margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.stats { display:flex; justify-content:space-between; margin:18px 0 }
-.stats b { display:block; font-size:23px; color:var(--fd-accent) }
-.peek button { width:100%; padding:10px 14px; border-radius:9px }
+
+.deck { --fd-accent:#b4a0ff; background:#19191f; color:#f2f1f6; --muted:#aaa9b8 }
+[data-theme=paper] .deck { --fd-accent:#488059 }
+.deck.from-left { --travel:-100% }
+.deck.from-right { --travel:100% }
+.deck.expanded { animation:slide-in 260ms cubic-bezier(.2,.85,.22,1) both }
+.deck.closing { animation:slide-in 185ms ease-in reverse both; pointer-events:none }
+@keyframes slide-in { from { transform:translateX(var(--travel)); opacity:.2 } to { transform:none; opacity:1 } }
+.deck nav [aria-selected=true] { color:var(--fd-accent); background:color-mix(in srgb,var(--fd-accent) 12%,transparent) }
+.deck nav button,.deck header button,.connection { transition:background .15s,color .15s }
+.deck .composer { background:color-mix(in srgb,currentColor 4%,transparent); padding:14px; margin:14px; box-shadow:0 5px 20px #0001 }
+.chat-options { z-index:3; max-height:calc(100vh - 160px); overflow:auto; background:#27262f; border-radius:16px }
+.connection { display:flex; align-items:center; justify-content:space-between; width:100%; padding:8px; border-radius:7px; text-transform:capitalize }
+.connection small,.chat-options button:not(.connection) { color:var(--fd-accent); font-size:12px }
+.connection:hover { background:var(--wash) }
+.connection:disabled { opacity:.55 }
+.connection:last-of-type { margin-bottom:10px }
+.message { margin:10px 3px 16px }
+.message pre { font:14px/1.55 var(--font-sans); border:none; padding:6px 0; overflow-wrap:anywhere }
+.message.user pre { background:color-mix(in srgb,var(--fd-accent) 10%,transparent); border-radius:12px; padding:10px 12px; margin-top:4px }
+.message > div { font:500 11px var(--font-sans); color:var(--muted); text-transform:capitalize }
+.deck .rail-body { scrollbar-gutter:stable }
+@media (prefers-reduced-motion:reduce) { .deck {animation:none!important} }

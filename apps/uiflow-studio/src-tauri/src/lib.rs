@@ -5,6 +5,7 @@
 //! local dev tools and coding agents.
 
 mod bridge;
+mod chat;
 mod daemon;
 mod overlays;
 
@@ -229,6 +230,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            chat::installed_agents,
+            chat::stream_chat,
             uiflow_ipc_snapshot,
             uiflow_resolve_escalation,
             uiflow_live_activity,

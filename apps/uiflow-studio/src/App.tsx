@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
 import { Icon } from "./components/icons";
-import { fetchLiveActivity, isTauriRuntime, type LiveActivitySnapshot, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -12,10 +12,9 @@ import {
 
 export function App() {
   const [prefs, setPrefs] = useState<RailPreferences>(() => loadRailPreferences());
-  const [stage, setStage] = useState<"collapsed" | "peek" | "expanded">("collapsed");
+  const [stage, setStage] = useState<"collapsed" | "closing" | "expanded">("collapsed");
   const expanded = stage === "expanded";
   const [mounted, setMounted] = useState(false);
-  const [liveData, setLiveData] = useState<LiveActivitySnapshot | null>(null);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<RailTabId>("projects");
   const [hasAlerts, setHasAlerts] = useState(false);
@@ -44,7 +43,7 @@ export function App() {
   useEffect(() => {
     const poll = async () => {
       const live = await fetchLiveActivity();
-      setLiveData(live);
+
       if (!live) return;
       setHasAlerts(live.pendingEscalations.length > 0);
       setHasWork(
@@ -74,9 +73,12 @@ export function App() {
 
   const closeRail = useCallback(() => {
     clearLeaveTimer();
-    setStage("collapsed");
+    setStage("closing");
     setPinned(false);
-    void setRailExpanded(false);
+    leaveTimer.current = window.setTimeout(() => {
+      setStage("collapsed");
+      void setRailExpanded(false);
+    }, 190);
   }, []);
 
   const handlePrefsChange = (next: RailPreferences) => {
@@ -106,9 +108,9 @@ export function App() {
     <button
       type="button"
       data-testid="edge-handle"
-      aria-label={expanded ? "Collapse FormaDeck" : "Open FormaDeck"}
+      aria-label={expanded && pinned ? "Collapse FormaDeck" : "Open FormaDeck"}
       onClick={() => {
-        if (expanded) {
+        if (expanded && pinned) {
           closeRail();
         } else {
           setPinned(true);
@@ -159,37 +161,25 @@ export function App() {
         "flex h-screen w-fit items-center bg-transparent",
         isLeft ? "flex-row-reverse" : "ml-auto",
       )}
+      onFocusCapture={e => { if (e.target.matches("textarea,input,select")) { clearLeaveTimer(); setPinned(true); } }}
       onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented) closeRail(); }}
       onMouseEnter={() => {
+        if (stage === "closing") return;
         clearLeaveTimer();
-        if (config.trigger === "hover" && stage === "collapsed") {
-          setStage("peek");
-          void setRailExpanded(true, true);
-        }
+        if (config.trigger === "hover" && !expanded) openRail();
       }}
       onMouseLeave={() => {
-        if (config.trigger === "hover" && !pinned && stage !== "collapsed") {
+        if (config.trigger === "hover" && !pinned && expanded) {
           leaveTimer.current = window.setTimeout(closeRail, 650);
         }
       }}
     >
       {handleEl}
-      {stage === "peek" && (
-        <section className="peek deck" aria-label="Workspace preview">
-          <strong><span className="mark" /> FormaDeck</strong>
-          <p>{liveData?.git?.branch || (isTauriRuntime() ? "Workspace activity" : "Browser preview")}</p>
-          <div className="stats">
-            <span><b>{liveData?.agentSessions.filter(a => a.status === "active").length ?? "—"}</b>Active agents</span>
-            <span><b>{liveData?.pendingEscalations.length ?? "—"}</b>Approvals</span>
-            <span><b>{liveData?.git?.changedFiles ?? "—"}</b>Changes</span>
-          </div>
-          <button onClick={() => { setPinned(true); openRail(); }}>Open workspace <span>→</span></button>
-        </section>
-      )}
       {mounted ? (
         <CommandRail
           mode="rail"
-          hidden={!expanded}
+          hidden={stage === "collapsed"}
+          className={stage + (isLeft ? " from-left" : " from-right")}
           prefs={prefs}
           onPrefsChange={handlePrefsChange}
           initialTab={activeTab}

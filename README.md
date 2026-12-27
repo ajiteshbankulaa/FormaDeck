@@ -36,4 +36,4 @@ npm run build
 
 ## License
 
-Apache-2.0
+Existing code remains under [Apache-2.0](LICENSES/Apache-2.0.txt). New files explicitly marked SPDX-License-Identifier: MPL-2.0 are covered by [MPL-2.0](LICENSES/MPL-2.0.txt). When redistributing binaries, make the corresponding MPL source and any modifications available under MPL-2.0. Third-party material retains its own terms.

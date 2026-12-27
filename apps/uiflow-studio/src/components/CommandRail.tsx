@@ -42,6 +42,8 @@ import type {
 } from "../lib/types";
 import { Icon, type IconName } from "./icons";
 
+import { installedAgents, streamChat } from "../lib/chat";
+
 interface LiveQuestion {
   id: string;
   agent: string;
@@ -62,6 +64,8 @@ interface ChatMessage {
 }
 
 interface ChatThread {
+  session?: string;
+  cwd?: string;
   id: string;
   title: string;
   target: QuickCommandTarget;
@@ -96,12 +100,13 @@ function loadChatThreads(): ChatThread[] {
 }
 
 function saveChatThreads(threads: ChatThread[]) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return false;
   try {
-    window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(threads.slice(0, 12)));
+    window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(threads));
   } catch {
-    // ignore storage errors
+    return false;
   }
+  return true;
 }
 
 function formatAge(secs: number): string {
@@ -226,13 +231,25 @@ export function CommandRail({
   const [transcript, setTranscript] = useState<SessionTranscriptEntry[]>([]);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [threads, setThreads] = useState<ChatThread[]>(() => loadChatThreads());
-  const [activeThreadId, setActiveThreadId] = useState<string>(() => loadChatThreads()[0]?.id ?? "");
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => localStorage.getItem("fd.thread") ?? threads[0]?.id ?? "");
   const [chatInput, setChatInput] = useState("");
   const [chatSettings, setChatSettings] = useState(false);
   const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
   const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") === "true");
   const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
-  const [chatSending, setChatSending] = useState(false);
+  const [running, setRunning] = useState("");
+  const [status, setStatus] = useState("");
+  const chatSending = Boolean(running);
+  const [installed, setInstalled] = useState<QuickCommandTarget[]>([]);
+  const scan = () => void installedAgents().then(setInstalled).catch(() => setStatus("Scan failed"));
+  useEffect(() => { if (chatSettings) scan(); }, [chatSettings]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === CHAT_STORAGE_KEY) setThreads(loadChatThreads());
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Tasks launcher
@@ -253,7 +270,7 @@ export function CommandRail({
   }, [activeTab, enabledTabs, visibleTabs]);
 
   useEffect(() => {
-    saveChatThreads(threads);
+    if (!saveChatThreads(threads)) setToast("Storage full. Chats may not persist.");
   }, [threads]);
 
   const activeThread = useMemo(
@@ -262,10 +279,16 @@ export function CommandRail({
   );
 
   useEffect(() => {
+    if (activeThreadId) localStorage.setItem("fd.thread", activeThreadId);
+    const saved = threads.find(t => t.id === activeThreadId);
+    if (saved && saved.target !== "shell") setChatTarget(saved.target);
+  }, [activeThreadId]);
+
+  useEffect(() => {
     if (activeTab === "chats" && !selectedSessionKey) {
       chatEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
     }
-  }, [activeTab, activeThread?.messages.length, selectedSessionKey]);
+  }, [activeTab, activeThread?.messages, selectedSessionKey]);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
@@ -395,51 +418,50 @@ export function CommandRail({
   const dispatchMessage = async (rawText: string, target: QuickCommandTarget, cwd?: string) => {
     const text = rawText.trim();
     if (!text) return;
-    let threadId = activeThread?.id;
-    if (!threadId) {
-      const created = DEFAULT_THREAD();
-      setThreads([created]);
-      setActiveThreadId(created.id);
-      threadId = created.id;
-    }
-    const userMsg: ChatMessage = {
-      id: `m-u-${Date.now()}`,
-      role: "user",
-      target,
-      text,
-      timestamp: shortClock(),
-    };
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, target, messages: [...t.messages, userMsg] } : t)),
-    );
+    if (chatSending) return;
+    const root = cwd ?? activeRepoRoot ?? undefined;
+    const reuse = activeThread && (!activeThread.messages.length ||
+      (activeThread.target === target && activeThread.cwd === root && (activeThread.session || target === "shell")));
+    const thread = reuse && activeThread ? activeThread : DEFAULT_THREAD();
+    const id = thread.id;
+    const start = Date.now();
+    const user: ChatMessage = { id: "u-" + start, role: "user", text, target, timestamp: shortClock() };
+    const reply: ChatMessage = { id: "a-" + start, role: "assistant", text: "", target, timestamp: shortClock() };
+    const next = { ...thread, cwd: root, target, title: thread.messages.length ? thread.title : text.slice(0, 56),
+      messages: [...thread.messages, user, reply] };
+    setThreads(prev => [next, ...prev.filter(t => t.id !== id)]);
+    setActiveThreadId(id);
     setSelectedSessionKey(null);
     setSelectedSession(null);
+    setChatSettings(false);
     if (visibleTabs.chats) setActiveTab("chats");
-    setChatSending(true);
-    const res = await runQuickCommand(text, target, cwd ?? activeRepoRoot ?? undefined);
-    setChatSending(false);
-    const reply: ChatMessage = res.ok
-      ? {
-          id: `m-a-${Date.now()}`,
-          role: "assistant",
-          target,
-          text: res.result.stdout || res.result.stderr || "(no output)",
-          ok: res.result.ok,
-          exitCode: res.result.exitCode,
-          durationMs: res.result.durationMs,
-          timestamp: shortClock(),
-        }
-      : {
-          id: `m-a-${Date.now()}`,
-          role: "assistant",
-          target,
-          text: res.error,
-          ok: false,
-          timestamp: shortClock(),
-        };
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, messages: [...t.messages, reply] } : t)),
-    );
+    setRunning(id);
+    setStatus("Starting " + target + "…");
+    const update = (patch: Partial<ChatMessage>, session?: string) =>
+      setThreads(prev => prev.map(t => t.id !== id ? t : {
+        ...t, session: session || t.session,
+        messages: t.messages.map(m => m.id === reply.id ? { ...m, ...patch } : m),
+      }));
+    let output = "";
+    try {
+      if (target === "shell") {
+        const res = await runQuickCommand(text, target, root);
+        if (!res.ok) throw new Error(res.error);
+        update({text: res.result.stdout || res.result.stderr || "(no output)", ok: res.result.ok});
+      } else {
+        await streamChat(target, text, root, thread.session, event => {
+          if (event.status) setStatus(event.status);
+          if (event.delta) output += event.delta;
+          update({ text: output }, event.session);
+        });
+        update({ ok: true });
+      }
+    } catch (e) {
+      update({text: output + (output ? "\n" : "") + String(e), ok: false});
+    } finally {
+      update({ durationMs: Date.now() - start });
+      setRunning("");
+    }
   };
 
   const handleChatSubmit = async (e: FormEvent) => {
@@ -590,7 +612,7 @@ export function CommandRail({
               type="button"
               aria-label="Pop out window"
               title="Pop out"
-              onClick={() => void openPopoutWindow(activeTab)}
+              onClick={() => { if (isTauriRuntime()) void openPopoutWindow(activeTab).then(() => onClose?.()); }}
               className={cn("rounded p-1 transition-colors", hoverBg, mutedCls)}
             >
               <Icon name="externalLink" className="h-3.5 w-3.5" />
@@ -1076,7 +1098,7 @@ export function CommandRail({
             {activeTab === "chats" ? (
               <div className={cn("flex h-full flex-col divide-y", divideCls)}>
                 {/* Chats list (local threads + live agent sessions) */}
-                <div className="max-h-[42%] shrink-0 overflow-y-auto">
+                <div className="max-h-[31%] shrink-0 overflow-y-auto">
                   <div className="flex items-center justify-between px-3 py-1.5">
                     <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Chats
@@ -1101,6 +1123,7 @@ export function CommandRail({
                               setSelectedSessionKey(null);
                               setSelectedSession(null);
                               setActiveThreadId(th.id);
+                              if (th.cwd) setActiveRepoRoot(th.cwd);
                             }}
                             className={cn(
                               "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors",
@@ -1189,7 +1212,7 @@ export function CommandRail({
                         </p>
                       ) : (
                         activeThread?.messages.map((m) => (
-                          <div key={m.id} className="space-y-0.5">
+                          <div key={m.id} className={"message " + m.role}>
                             <div className={cn("flex items-center justify-between font-mono text-[12px]", mutedCls)}>
                               <span>
                                 {m.role === "user" ? `you → ${m.target}` : m.target}
@@ -1210,8 +1233,8 @@ export function CommandRail({
                           </div>
                         ))
                       )}
-                      {chatSending ? (
-                        <p className={cn("font-mono text-[12px]", accentText)}>Running {chatTarget}…</p>
+                      {running === activeThread?.id ? (
+                        <p className={cn("font-mono text-[12px]", accentText)}>{status}</p>
                       ) : null}
                       <div ref={chatEndRef} />
                     </div>
@@ -1523,6 +1546,12 @@ export function CommandRail({
                 }
               }}>
               {chatSettings && <section className="chat-options" aria-label="Chat preferences">
+                <div className="flex items-center justify-between"><strong>Local agents</strong><button type="button" onClick={scan}>Rescan</button></div>
+                {TARGET_OPTIONS.filter(a => a !== "shell").map(agent =>
+                  <button className="connection" key={agent} type="button" disabled={!installed.includes(agent) || chatSending}
+                    onClick={() => { setChatTarget(agent); setChatSettings(false); flash(agent + " selected. Send a prompt to verify login."); }}>
+                    <span>{agent}</span><small>{!installed.includes(agent) ? "Not found" : chatTarget === agent ? "Selected" : "Connect"}</small>
+                  </button>)}
                 <strong>Chat settings</strong>
                 <label>Large chat text<input type="checkbox" checked={largeText} onChange={e => {
                   setLargeText(e.target.checked);
@@ -1532,7 +1561,7 @@ export function CommandRail({
                   setEnterSend(e.target.checked);
                   localStorage.setItem("fd.enterSend", String(e.target.checked));
                 }} /></label>
-                <p>{chatTarget === "shell" ? "Shell runs local commands. Use the arrow to execute." : "Install and sign in to the selected CLI locally. Each prompt starts a separate run."}</p>
+                <p>{chatTarget === "shell" ? "Shell runs local commands. Use the arrow to execute." : "Install and sign in to the selected CLI locally. Switching agents or projects starts a new conversation."}</p>
               </section>}
               <textarea data-testid="rail-chat-input" aria-label="Message" rows={2}
                 style={{fontSize: largeText ? 16 : 14}}
@@ -1545,7 +1574,7 @@ export function CommandRail({
                 }}
                 placeholder={chatTarget === "shell" ? "Run a local shell command…" : "Ask " + chatTarget + " about your project…"} />
               <div className="tools">
-                <select aria-label="Target agent" value={chatTarget} onChange={e => setChatTarget(e.target.value as QuickCommandTarget)}>
+                <select aria-label="Target agent" disabled={chatSending} value={chatTarget} onChange={e => setChatTarget(e.target.value as QuickCommandTarget)}>
                   {TARGET_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                 </select>
                 <button type="button" aria-label="Chat settings" title="Chat settings" aria-expanded={chatSettings} onClick={() => setChatSettings(v => !v)}>
