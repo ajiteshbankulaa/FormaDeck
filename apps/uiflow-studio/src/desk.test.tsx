@@ -43,6 +43,8 @@ it("sends a parallel review to separate run IDs and marks the edge for replies",
   fireEvent.change(screen.getByPlaceholderText("Describe the task…"),{target:{value:"Review tests"}});
   fireEvent.click(screen.getByText("Launch 2 agents"));
   await waitFor(()=>expect(screen.getByTestId("edge-handle")).toHaveAttribute("data-signal","decision"));
+  expect(screen.getByTestId("edge-handle")).toHaveAttribute("data-action","question");
+  expect(screen.getByTestId("edge-handle")).toHaveAttribute("title", expect.stringContaining("Reply to 1 question"));
   const calls=vi.mocked(streamChat).mock.calls;
   expect(calls).toHaveLength(2);
   expect(calls[0][5].id).not.toEqual(calls[1][5].id);

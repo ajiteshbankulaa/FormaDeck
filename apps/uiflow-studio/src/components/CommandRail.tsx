@@ -83,11 +83,20 @@ const TARGET_OPTIONS: QuickCommandTarget[] = [
   "shell",
 ];
 
+export interface AttentionCounts {
+  waiting: number;
+  approvals: number;
+  questions: number;
+  handoffs: number;
+  running: number;
+  failed: number;
+}
+
 export interface CommandRailProps {
   mode: "rail" | "popout";
   prefs: RailPreferences;
   onPrefsChange: (next: RailPreferences) => void;
-  onAttention?: (counts: { waiting: number; running: number; failed: number }) => void;
+  onAttention?: (counts: AttentionCounts) => void;
   initialTab?: RailTabId;
   hidden?: boolean;
   pinned?: boolean;
@@ -216,13 +225,36 @@ export function CommandRail({
     previousReady.current = readyCount;
   }, [mode, readyCount]);
 
+  const observed = useMemo(
+    () =>
+      syncedSessions.filter(
+        (s) => s.status === "active" && !threads.some((t) => t.session === s.sessionId),
+      ),
+    [syncedSessions, threads],
+  );
+
   useEffect(() => {
+    const approvals = questions.length;
+    const questionCount = waiting.length + externalQuestions.length;
+    const handoffs = readyCount;
     onAttention?.({
-      waiting: waiting.length + readyCount + questions.length + externalQuestions.length,
-      running: managed.length,
+      waiting: approvals + questionCount + handoffs,
+      approvals,
+      questions: questionCount,
+      handoffs,
+      running: managed.length + observed.length,
       failed: failures.length,
     });
-  }, [waiting.length, readyCount, questions.length, externalQuestions.length, managed.length, failures.length, onAttention]);
+  }, [
+    waiting.length,
+    readyCount,
+    questions.length,
+    externalQuestions.length,
+    managed.length,
+    observed.length,
+    failures.length,
+    onAttention,
+  ]);
 
   useEffect(() => {
     if (hidden && attentionCount > prevAttention.current) {
@@ -854,9 +886,6 @@ export function CommandRail({
     setChatSettings(false);
     setSettingsOpen(false);
   };
-  const observed = syncedSessions.filter(
-    (s) => s.status === "active" && !threads.some((t) => t.session === s.sessionId),
-  );
   const activeProjectName = activeRepoRoot
     ? folderName(activeRepoRoot)
     : gitDetails?.root

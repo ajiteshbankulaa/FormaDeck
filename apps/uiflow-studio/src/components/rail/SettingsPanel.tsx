@@ -332,6 +332,39 @@ export function SettingsPanel({
         </form>
       </section>
 
+      {/* Edge Signal Guide */}
+      <section className="space-y-1.5">
+        <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
+          Edge Signal Guide
+        </div>
+        <div className={cn("grid grid-cols-2 gap-1.5 rounded-md border p-2 text-[11.5px]", borderCls, subtleBg)}>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#ff6b7a]" style={{ clipPath: "polygon(50% 0,100% 100%,0 100%)" }} />
+            <span>Failed · Fix</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2 w-2 shrink-0 rotate-45 rounded-[1px] bg-[#fbbf24]" />
+            <span>Approval · Decide</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-[3px] bg-[#38bdf8] text-[9px] font-bold leading-none text-[#0b0d11]">?</span>
+            <span>Question · Reply</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[#34d399]" style={{ clipPath: "polygon(15% 0,100% 50%,15% 100%)" }} />
+            <span>Handoff · Launch</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border-2 border-[#a78bfa] border-t-transparent" />
+            <span>Running · Active</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#8d93a8]" />
+            <span>Idle · All clear</span>
+          </div>
+        </div>
+      </section>
+
       <button className="link-action" onClick={onOpenTools}>
         Manage connections →
       </button>

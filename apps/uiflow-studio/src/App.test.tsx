@@ -11,6 +11,8 @@ describe("FormaDeck Edge Command Rail", () => {
     render(<App />);
     const handle = screen.getByTestId("edge-handle");
     expect(handle).toBeInTheDocument();
+    expect(handle).toHaveAttribute("data-action", "idle");
+    expect(handle).toHaveAttribute("title", "All clear · hover to open");
     expect(screen.getByTestId("command-rail")).not.toBeVisible();
 
     fireEvent.mouseEnter(handle);
