@@ -299,6 +299,23 @@ pub fn launch_interactive_agent(
     }
 }
 
+fn resolve_antigravity_model(model: Option<&str>, thinking: Option<&str>) -> String {
+    let effort_label = |raw: Option<&str>| match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("low") => "Low",
+        Some("medium") => "Medium",
+        Some("xhigh") => "XHigh",
+        _ => "High",
+    };
+    let raw = model.map(str::trim).filter(|s| !s.is_empty() && *s != "auto");
+    match raw {
+        Some("Gemini Neon") | Some("Gemini Helium") | Some("Gemini Carbon") | Some("Gemini Hydrogen") => {
+            format!("{} ({})", raw.unwrap(), effort_label(thinking))
+        }
+        Some(other) => other.to_string(),
+        None => format!("Gemini Helium ({})", effort_label(thinking)),
+    }
+}
+
 /// Creates a real Antigravity conversation inside the Projects sidebar via the
 /// official documented `ConversationService` Connect HTTP+JSON API when
 /// `ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN` are available, or falls
@@ -307,19 +324,16 @@ pub fn antigravity_create_conversation(
     project_path: Option<String>,
     title: Option<String>,
     model: Option<String>,
+    thinking: Option<String>,
     prompt: String,
 ) -> Result<Value, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt cannot be empty.".to_string());
     }
     if let Some((addr, csrf, env_project)) = antigravity_api_env() {
-        let model_alias = match model.as_deref() {
-            Some("gemini-2.5-pro") | Some("pro") => "pro",
-            Some("flash_lite") => "flash_lite",
-            _ => "flash",
-        };
+        let model_id = resolve_antigravity_model(model.as_deref(), thinking.as_deref());
         let mut body_obj = json!({
-            "model": model_alias,
+            "model": model_id,
             "prompt": [{ "text": prompt.trim() }],
         });
         if let Some(pid) = env_project {
@@ -548,12 +562,22 @@ pub fn discover_models() -> DiscoveredModels {
         }
     }
 
-    // Antigravity ConversationService documented aliases
+    // Antigravity real model catalog + documented ConversationService aliases
     models_by_agent.insert(
         "antigravity".to_string(),
-        vec!["flash".into(), "pro".into(), "flash_lite".into()],
+        vec![
+            "Gemini Neon".into(),
+            "Gemini Helium".into(),
+            "Gemini Carbon".into(),
+            "Gemini Hydrogen".into(),
+            "Orchestrator (Neon)".into(),
+            "Orchestrator (Carbon)".into(),
+            "pro".into(),
+            "flash".into(),
+            "flash_lite".into(),
+        ],
     );
-    defaults_by_agent.insert("antigravity".to_string(), "flash".to_string());
+    defaults_by_agent.insert("antigravity".to_string(), "Gemini Helium".to_string());
 
     DiscoveredModels {
         models_by_agent,
@@ -592,5 +616,29 @@ mod tests {
         push_unique(&mut list, "gpt-6.3-astra");
         push_unique(&mut list, "gpt-6.3-astra");
         assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn maps_antigravity_models_with_thinking_levels() {
+        assert_eq!(
+            resolve_antigravity_model(Some("Gemini Neon"), Some("xhigh")),
+            "Gemini Neon (XHigh)"
+        );
+        assert_eq!(
+            resolve_antigravity_model(Some("Gemini Helium"), Some("low")),
+            "Gemini Helium (Low)"
+        );
+        assert_eq!(
+            resolve_antigravity_model(Some("Orchestrator (Neon)"), Some("high")),
+            "Orchestrator (Neon)"
+        );
+        assert_eq!(
+            resolve_antigravity_model(Some("pro"), Some("medium")),
+            "pro"
+        );
+        assert_eq!(
+            resolve_antigravity_model(None, None),
+            "Gemini Helium (High)"
+        );
     }
 }

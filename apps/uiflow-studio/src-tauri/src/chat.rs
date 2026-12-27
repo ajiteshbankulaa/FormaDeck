@@ -51,6 +51,7 @@ fn validate_thinking(raw: Option<&str>) -> Result<Option<String>, String> {
     };
     match t {
         "low" | "medium" | "high" => Ok(Some(t.to_string())),
+        "xhigh" => Ok(Some("high".to_string())),
         _ => Err("Invalid thinking level.".into()),
     }
 }

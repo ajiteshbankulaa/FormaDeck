@@ -226,7 +226,9 @@ export function CommandRail({
   const [chatModel, setChatModel] = useState<string>(() => localStorage.getItem("fd.model") || "auto");
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
     const saved = localStorage.getItem("fd.thinking");
-    return saved === "low" || saved === "medium" || saved === "high" ? saved : "auto";
+    return saved === "low" || saved === "medium" || saved === "high" || saved === "xhigh"
+      ? saved
+      : "auto";
   });
   const [attachmentsByKey, setAttachmentsByKey] = useState<Record<string, ChatAttachment[]>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -901,6 +903,7 @@ export function CommandRail({
           root,
           text.slice(0, 56),
           chatModel !== "auto" ? chatModel : undefined,
+          thinkingLevel !== "auto" ? thinkingLevel : undefined,
           text || "Analyze the attached image(s).",
         );
         if (!res.ok) throw new Error(res.error);
@@ -2057,6 +2060,7 @@ export function CommandRail({
                       <option value="low">Low</option>
                       <option value="medium">Medium</option>
                       <option value="high">High</option>
+                      <option value="xhigh">XHigh</option>
                     </select>
                   </>
                 ) : null}

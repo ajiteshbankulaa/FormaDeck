@@ -456,10 +456,11 @@ async fn uiflow_antigravity_create_conversation(
     project_path: Option<String>,
     title: Option<String>,
     model: Option<String>,
+    thinking: Option<String>,
     prompt: String,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        adapters::antigravity_create_conversation(project_path, title, model, prompt)
+        adapters::antigravity_create_conversation(project_path, title, model, thinking, prompt)
     })
     .await
     .map_err(|err| format!("Antigravity task failed: {err}"))?

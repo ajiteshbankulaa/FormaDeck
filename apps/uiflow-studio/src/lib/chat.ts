@@ -2,7 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime, type QuickCommandTarget } from "./daemon";
 
-export type ThinkingLevel = "auto" | "low" | "medium" | "high";
+export type ThinkingLevel = "auto" | "low" | "medium" | "high" | "xhigh";
 
 export type ChatAttachment = {
   id: string;
@@ -31,6 +31,15 @@ export const MODEL_OPTIONS: Partial<Record<QuickCommandTarget, Array<{ value: st
     { value: "auto", label: "Auto" },
     { value: "gemini-2.5-pro", label: "2.5 Pro" },
     { value: "gemini-2.5-flash", label: "2.5 Flash" },
+  ],
+  antigravity: [
+    { value: "auto", label: "Auto" },
+    { value: "Gemini Neon", label: "Gemini Neon" },
+    { value: "Gemini Helium", label: "Gemini Helium" },
+    { value: "Gemini Carbon", label: "Gemini Carbon" },
+    { value: "Gemini Hydrogen", label: "Gemini Hydrogen" },
+    { value: "Orchestrator (Neon)", label: "Orchestrator (Neon)" },
+    { value: "Orchestrator (Carbon)", label: "Orchestrator (Carbon)" },
   ],
   claude: [
     { value: "auto", label: "Auto" },

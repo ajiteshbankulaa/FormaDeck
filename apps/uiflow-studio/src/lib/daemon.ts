@@ -1052,6 +1052,7 @@ export async function createAntigravityConversation(
   projectPath: string | undefined,
   title: string | undefined,
   model: string | undefined,
+  thinking: string | undefined,
   prompt: string,
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
   if (!isTauriRuntime()) return { ok: false, error: "Desktop app required." };
@@ -1061,6 +1062,7 @@ export async function createAntigravityConversation(
       projectPath: projectPath ?? null,
       title: title ?? null,
       model: model ?? null,
+      thinking: thinking ?? null,
       prompt,
     });
     return { ok: true, data };
