@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
+  plug: <path d="m14 6 3-3m1 7 3-3m-9-2 7 7m-8-6-3 3a5 5 0 0 0 7 7l3-3m-10 3-5 5" />,
   folder: (
     <path d="M4 7.5A1.5 1.5 0 015.5 6h3.7l2 2h7.3A1.5 1.5 0 0120 9.5v8a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 17.5z" />
   ),

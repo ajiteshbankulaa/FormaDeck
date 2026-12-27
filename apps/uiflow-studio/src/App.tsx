@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
 
 import { getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { isTauriRuntime } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -65,6 +66,22 @@ export function App() {
     }, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 150);
   }, []);
 
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(async ({listen}) => {
+      const off = await listen("formadeck:summon", () => {
+        if (disposed) return;
+        openRail();
+        window.dispatchEvent(new Event("fd:summon"));
+      });
+      if (disposed) off();
+      else unlisten = off;
+    });
+    return () => {disposed = true; unlisten?.();};
+  }, [openRail]);
+
   const handlePrefsChange = (next: RailPreferences) => {
     setPrefs(next);
     saveRailPreferences(next);
@@ -80,18 +97,15 @@ export function App() {
       ? "bg-[#0d1220]/80 text-[#e9effa] border-white/15 backdrop-blur-2xl"
       : "bg-[#0c0f15]/95 text-[#e6edf3] border-white/[0.09]";
 
-  const statusDot = attention.failed ? "bg-red-400" : hasAlerts
-    ? "bg-[#f5b955] animate-pulse"
-    : attention.running
-      ? "bg-violet-400 animate-pulse"
-      : isLight
-        ? "bg-[#8d9489]"
-        : "bg-[#4b5568]";
-
+  const signal = attention.failed ? "failure" : hasAlerts ? "decision" : attention.running ? "working" : "idle";
+  const summary = [attention.waiting + " waiting", attention.failed + " failed", attention.running + " running"].join(", ");
   const handleEl = (
     <button
       type="button"
       data-testid="edge-handle"
+      data-signal={signal}
+      title={summary}
+      aria-description={summary}
       aria-label={expanded && pinned ? "Collapse FormaDeck" : "Open FormaDeck"}
       onClick={() => {
         if (expanded && pinned) {
@@ -108,8 +122,9 @@ export function App() {
         "edge h-[68px] gap-2", config.handleStyle === "strip" ? "w-[36px]" : "w-[18px]",
       )}
     >
-      {hasAlerts ? <b className={attention.failed ? "text-red-400" : "text-amber-300"}>{count > 9 ? "9+" : count}</b> : <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />}
-      <span className="h-6 w-[2px] rounded-full bg-current opacity-50" />
+      {hasAlerts && <b>{count > 9 ? "9+" : count}</b>}
+      <span className="signal-shape" aria-hidden="true"/>
+      <span className="grip"/>
     </button>
   );
 

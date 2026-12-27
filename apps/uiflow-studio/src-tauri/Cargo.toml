@@ -18,3 +18,4 @@ uiflow-core = { path = "../../../crates/uiflow-core" }
 uiflow-control = { path = "../../../crates/uiflow-control" }
 command-group = "5"
 tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"

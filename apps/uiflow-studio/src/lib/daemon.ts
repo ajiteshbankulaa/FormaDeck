@@ -165,7 +165,7 @@ export interface SessionTranscriptEntry {
   time: string;
 }
 
-export type QuickCommandTarget = "shell" | "codex" | "gemini" | "claude" | "opencode";
+export type QuickCommandTarget = "shell" | "codex" | "gemini" | "claude" | "opencode" | "copilot" | "cursor-agent";
 
 export interface LiveActivitySnapshot {
   runningApps: string[];

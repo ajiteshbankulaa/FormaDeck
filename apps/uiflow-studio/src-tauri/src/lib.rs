@@ -6,12 +6,37 @@
 
 mod bridge;
 mod chat;
+mod connections;
 mod supervisor;
 mod daemon;
 mod overlays;
 
 use serde_json::Value;
 use tauri::Manager;
+
+#[tauri::command]
+async fn rail_shortcut(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri::Emitter;
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+    let shortcuts = app.global_shortcut();
+    let key = "CommandOrControl+Shift+Space";
+    if shortcuts.is_registered(key) == enabled {
+        return Ok(());
+    }
+    if !enabled {
+        return shortcuts.unregister(key).map_err(|e| e.to_string());
+    }
+    shortcuts.on_shortcut(key, |app, _, event| {
+        if event.state == ShortcutState::Pressed {
+            if let Some(window) = app.get_webview_window(overlays::MAIN_LABEL) {
+                let _ = window.show();
+                let _ = window.set_focus();
+                let _ = window.emit("formadeck:summon", ());
+            }
+        }
+    }).map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 fn pending_requests(runtime: tauri::State<'_, bridge::BridgeRuntime>) -> Vec<Value> {
@@ -230,6 +255,7 @@ pub fn run() {
         .manage(bridge_runtime)
         .manage(supervisor::Registry::default())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
             let rail_store = app.state::<overlays::RailStateStore>();
@@ -237,12 +263,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            connections::scan_tools,
             chat::installed_agents,
             chat::stream_chat,
             supervisor::notify_inbox,
             supervisor::stop_managed,
             supervisor::active_runs,
             pending_requests,
+            rail_shortcut,
             uiflow_ipc_snapshot,
             uiflow_resolve_escalation,
             uiflow_live_activity,

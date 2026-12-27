@@ -247,7 +247,7 @@ pub struct LiveActivitySnapshot {
     pub checked_at: String,
 }
 
-fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     let exts: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat", ".ps1"]
@@ -267,7 +267,7 @@ fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn silent_command(program: &str) -> Command {
+pub(crate) fn silent_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -300,7 +300,7 @@ fn default_repo_root() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok().map(strip_windows_verbatim))
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .filter(|v| !v.is_empty())
@@ -329,52 +329,7 @@ fn read_file_tail(path: &Path, max_bytes: u64) -> Option<String> {
 }
 
 fn detect_running_process_names() -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    #[cfg(windows)]
-    let output = silent_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output();
-    #[cfg(not(windows))]
-    let output = silent_command("ps").args(["-e", "-o", "comm="]).output();
-
-    let Ok(out) = output else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    let watch = [
-        ("antigravity", "Antigravity"),
-        ("code.exe", "VS Code"),
-        ("code", "VS Code"),
-        ("cursor", "Cursor"),
-        ("windsurf", "Windsurf"),
-        ("zed", "Zed"),
-        ("nvim", "Neovim"),
-        ("windowsterminal", "Windows Terminal"),
-        ("wt.exe", "Windows Terminal"),
-        ("claude", "Claude Code"),
-        ("codex", "Codex"),
-        ("openai.codex", "Codex"),
-        ("gemini", "Gemini CLI"),
-        ("opencode", "OpenCode"),
-        ("freebuff", "Freebuff"),
-        ("docker desktop", "Docker"),
-        ("dockerd", "Docker"),
-        ("com.docker.backend", "Docker"),
-        ("lazygit", "lazygit"),
-    ];
-    for line in text.lines() {
-        let first = if cfg!(windows) {
-            line.split(',').next().unwrap_or("").trim_matches('"')
-        } else {
-            line.trim()
-        };
-        for (needle, label) in watch {
-            if first == needle || (needle.len() >= 5 && first.contains(needle)) {
-                found.insert(label.to_string());
-            }
-        }
-    }
-    found
+    crate::connections::processes(&[]).into_iter().collect()
 }
 
 fn query_docker_containers() -> Vec<DockerContainerInfo> {
@@ -1051,18 +1006,31 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
     #[cfg(windows)]
     {
         let proc_hint = match key.as_str() {
+            "freebuff" => "Freebuff",
+            "github desktop" => "GitHubDesktop",
+            "github copilot" => "Copilot",
+            "gemini cli" => "Gemini",
             "antigravity" => "Antigravity",
             "vs code" | "vscode" | "code" => "Code",
             "windows terminal" | "terminal" | "wt" => "WindowsTerminal",
             "codex" | "codex cli" => "Codex",
             _ => app_name.trim(),
         };
-        let safe = proc_hint.replace('\'', "");
-        let script = format!(
-            "$ws = New-Object -ComObject WScript.Shell; $p = Get-Process -Name '{safe}' -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1; if ($p) {{ [void]$ws.AppActivate($p.Id); 'focused' }} else {{ 'missing' }}"
-        );
+        if proc_hint.is_empty() || proc_hint.len() > 100 ||
+            !proc_hint.chars().all(|c| c.is_alphanumeric() || " _.-".contains(c)) {
+            return Err("Invalid application name.".into());
+        }
+        let script = r#"
+            $ws = New-Object -ComObject WScript.Shell
+            $names = @($env:FD_FOCUS_NAME)
+            if ($env:FD_FOCUS_NAME -eq 'Freebuff') { $names += @('Freebuff-desktop','codebuff','codebuff-desktop') }
+            if ($env:FD_FOCUS_NAME -eq 'Code') { $names += 'Code - Insiders' }
+            $p = Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if ($p -and $ws.AppActivate($p.Id)) { 'focused' } else { 'missing' }
+        "#;
         let out = silent_command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("FD_FOCUS_NAME", proc_hint)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .output()
             .map_err(|err| format!("Focus command failed: {err}"))?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1070,16 +1038,12 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
             let _ = silent_command("wt.exe").spawn();
             return Ok("Launched Windows Terminal.".to_string());
         }
-        Ok(if text == "focused" {
-            format!("Focused {app_name}.")
-        } else {
-            format!("{app_name} window not currently open.")
-        })
+        if text == "focused" { Ok(format!("Focused {app_name}.")) } else { Err(format!("No focusable {app_name} window.")) }
     }
     #[cfg(not(windows))]
     {
         let _ = key;
-        Ok(format!("Window focus is only supported on Windows ({app_name})."))
+        Err(format!("Window focus is only supported on Windows ({app_name})."))
     }
 }
 
@@ -1362,8 +1326,8 @@ pub fn git_details(repo_root: Option<String>) -> Result<GitDetailsSnapshot, Stri
 
     let mut numstats = std::collections::HashMap::<String, (u32, u32)>::new();
     for args in [
-        vec!["-C", root_s.as_str(), "diff", "--numstat"],
-        vec!["-C", root_s.as_str(), "diff", "--cached", "--numstat"],
+        vec!["-C", root_s.as_str(), "-c", "core.quotePath=false", "diff", "--numstat"],
+        vec!["-C", root_s.as_str(), "-c", "core.quotePath=false", "diff", "--cached", "--numstat"],
     ] {
         if let Ok(o) = silent_command("git").args(args).output() {
             if o.status.success() {
@@ -1373,12 +1337,12 @@ pub fn git_details(repo_root: Option<String>) -> Result<GitDetailsSnapshot, Stri
     }
 
     let status_raw = silent_command("git")
-        .args(["-C", &root_s, "status", "--porcelain"])
+        .args(["-C", &root_s, "-c", "core.quotePath=false", "status", "--porcelain", "-uall"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+        .ok_or_else(|| "Unable to read Git status".to_string())?;
     let files: Vec<GitFileChange> = status_raw
         .lines()
         .filter(|l| l.len() >= 4)
@@ -1463,7 +1427,7 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     let root_s = root.to_string_lossy().to_string();
 
     let out_head = silent_command("git")
-        .args(["-C", &root_s, "diff", "HEAD", "--", &rel])
+        .args(["-C", &root_s, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", &rel])
         .output()
         .map_err(|err| format!("git diff failed: {err}"))?;
     if out_head.status.success() {
@@ -1474,7 +1438,7 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     }
 
     let out_wt = silent_command("git")
-        .args(["-C", &root_s, "diff", "--", &rel])
+        .args(["-C", &root_s, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--", &rel])
         .output()
         .map_err(|err| format!("git diff failed: {err}"))?;
     if out_wt.status.success() {
@@ -1485,8 +1449,18 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     }
 
     let full = root.join(&rel);
-    if full.is_file() {
-        let content = fs::read_to_string(&full)
+    let untracked = silent_command("git")
+        .args(["-C", &root_s, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", &rel])
+        .output().map_err(|err| err.to_string())?;
+    if untracked.status.success() && !untracked.stdout.is_empty() && full.is_file() {
+        let canonical = full.canonicalize().map_err(|err|err.to_string())?;
+        if !canonical.starts_with(root.canonicalize().map_err(|err|err.to_string())?) || full.is_symlink() {
+            return Err("External files and symlinks cannot be previewed.".into());
+        }
+        if full.metadata().map_err(|err|err.to_string())?.len() > 1_000_000 {
+            return Err("File exceeds the preview limit.".into());
+        }
+        let content = fs::read_to_string(&canonical)
             .map_err(|err| format!("Could not read untracked file: {err}"))?;
         let prefixed = content
             .lines()
@@ -2037,6 +2011,9 @@ mod tests {
         assert!(diff.contains("+line three"));
         assert!(git_file_diff(Some(repo_s.clone()), "../secret.txt".to_string()).is_err());
 
+        fs::write(repo.join("preview.txt"),"new content").unwrap();
+        assert!(git_file_diff(Some(repo_s.clone()),"preview.txt".into()).unwrap().contains("+new content"));
+        assert!(!git_file_diff(Some(repo_s.clone()),".git/config".into()).unwrap().contains("formadeck.local"));
         let wt = git_create_worktree(Some(repo_s.clone()), "feat/test-wt".to_string())
             .expect("create worktree");
         assert_eq!(wt.branch, "feat/test-wt");

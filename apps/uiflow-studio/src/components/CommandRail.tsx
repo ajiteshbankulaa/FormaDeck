@@ -42,11 +42,13 @@ import type {
 } from "../lib/types";
 import { Icon, type IconName } from "./icons";
 
-import { installedAgents, streamChat } from "../lib/chat";
+import { Connections, useTools } from "./Connections";
+import { Review, Diff, totals } from "./Review";
+import { streamChat } from "../lib/chat";
 
 import { ReviewHandoff, type Handoff } from "./Handoff";
 import { invoke } from "@tauri-apps/api/core";
-import { defaultPolicy, notify, outcome, statusLabel, stopManaged, type Policy } from "../lib/control";
+import { attentionSound, defaultPolicy, notify, outcome, statusLabel, stopManaged, type Policy } from "../lib/control";
 
 interface LiveQuestion {
   id: string;
@@ -64,6 +66,7 @@ interface ChatMessage {
   ok?: boolean;
   exitCode?: number;
   tokens?: number;
+  cost?: number;
   durationMs?: number;
   timestamp: string;
 }
@@ -183,7 +186,7 @@ const TAB_META: Array<{ id: RailTabId; label: string; icon: IconName }> = [
   { id: "projects", label: "Workspace", icon: "folder" },
 ];
 
-const TARGET_OPTIONS: QuickCommandTarget[] = ["codex", "claude", "gemini", "opencode", "shell"];
+const TARGET_OPTIONS: QuickCommandTarget[] = ["codex", "claude", "gemini", "opencode", "copilot", "cursor-agent", "shell"];
 
 export interface CommandRailProps {
   mode: "rail" | "popout";
@@ -274,9 +277,52 @@ export function CommandRail({
   useEffect(() => {
     onAttention?.({waiting: waiting.length + readyCount + questions.length, running: managed.length, failed: failures.length});
   }, [waiting.length, readyCount, questions.length, managed.length, failures.length, onAttention]);
-  const [installed, setInstalled] = useState<QuickCommandTarget[]>([]);
-  const scan = () => void installedAgents().then(setInstalled).catch(() => setToast("Scan failed"));
-  useEffect(() => { if (chatSettings) scan(); }, [chatSettings]);
+  const [panel,setPanel] = useState<"tools" | "review" | null>(null);
+  const tools = useTools(!hidden || chatSettings);
+  const {agents:installed, scan} = tools;
+  const [shortcut, setShortcut] = useState(() => localStorage.getItem("fd.shortcut") === "on");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const changeShortcut = async (enabled:boolean) => {
+    try {
+      await invoke("rail_shortcut", {enabled});
+      setShortcut(enabled);
+      localStorage.setItem("fd.shortcut",enabled ? "on" : "off");
+    } catch {
+      setToast("Shortcut unavailable. Check for conflicts in other apps.");
+    }
+  };
+  useEffect(() => {
+    if (mode !== "rail") return;
+    if (shortcut && isTauriRuntime()) void changeShortcut(true);
+    const summon = () => {
+      setPanel(null);
+      setSettingsOpen(false);
+      setChatSettings(false);
+      setShowSpawn(false);
+      setActiveTab("tasks");
+      window.requestAnimationFrame(() => composer.current?.focus());
+    };
+    window.addEventListener("fd:summon", summon);
+    return () => window.removeEventListener("fd:summon", summon);
+  }, [mode]);
+  const [sound,setSound] = useState(() => localStorage.getItem("fd.sound") !== "off");
+  const [fleet,setFleet] = useState<QuickCommandTarget[]>([]);
+  const [fleetMode,setFleetMode] = useState(false);
+  const repoVersion = useRef(0);
+  const diffVersion = useRef(0);
+  const activeRoot = useRef(activeRepoRoot);
+  activeRoot.current = activeRepoRoot;
+  useEffect(() => {
+    if (chatSettings) void scan();
+  }, [chatSettings,scan]);
+  useEffect(() => {
+    if (!hidden && attentionCount > 0 && visibleTabs.tasks) {
+      setActiveTab("tasks");
+      setSettingsOpen(false);
+      setPanel(null);
+      setShowSpawn(false);
+    }
+  }, [hidden]);
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === CHAT_STORAGE_KEY) {
@@ -407,10 +453,10 @@ export function CommandRail({
   }, []);
 
   const refreshGit = useCallback(async (repoRoot?: string | null) => {
-    const res = await fetchGitDetails(repoRoot ?? activeRepoRoot);
-    if (res.ok) {
-      setGitDetails(res.data);
-    }
+    const version = ++repoVersion.current;
+    const root = repoRoot ?? activeRepoRoot;
+    const res = await fetchGitDetails(root);
+    if (version === repoVersion.current && root === activeRoot.current) setGitDetails(res.ok ? res.data : null);
   }, [activeRepoRoot]);
 
   const refreshDeployments = useCallback(async (repoRoot?: string | null) => {
@@ -433,13 +479,20 @@ export function CommandRail({
 
   useEffect(() => {
     if (hidden) return;
-    if (activeTab === "projects") {
-      void refreshGit(activeRepoRoot);
-    } else if (activeTab === "deploy") {
+    if (activeTab === "deploy") {
       void refreshDeployments(activeRepoRoot);
     }
   }, [hidden, activeTab, activeRepoRoot, refreshProjects, refreshGit, refreshDeployments]);
 
+  useEffect(() => {
+    diffVersion.current++;
+    setSelectedDiffFile(null);
+    setGitDetails(null);
+    setPanel(current => current === "review" ? null : current);
+  }, [activeRepoRoot]);
+  useEffect(() => {
+    if (!hidden) void refreshGit(activeRepoRoot);
+  },[hidden, activeRepoRoot,refreshGit,managed.length]);
   const isLight = config.theme === "paper";
   const isGlass = config.theme === "glass";
   const shellCls = isLight
@@ -490,12 +543,12 @@ export function CommandRail({
     }
   };
 
-  const handleNewThread = () => {
+  const handleNewThread = (target:QuickCommandTarget = chatTarget) => {
     const id = `t-${Date.now()}`;
     const thread: ChatThread = {
       id,
       title: `Chat ${threads.length + 1}`,
-      target: chatTarget,
+      target,
       messages: [],
     };
     setThreads((prev) => [thread, ...prev]);
@@ -524,7 +577,7 @@ export function CommandRail({
     setSelectedSessionKey(null);
     setSelectedSession(null);
     setChatSettings(false);
-    if (visibleTabs.chats) setActiveTab("chats");
+    if (visibleTabs.chats && (!fresh || !fleetMode)) setActiveTab("chats");
     let finalState: ChatThread["state"] = "failure";
     let sessionId = thread.session;
     const update = (patch: Partial<ChatMessage>, session?: string, detail?: string) =>
@@ -543,7 +596,7 @@ export function CommandRail({
         await streamChat(target, text, root, thread.session, event => {
           if (event.session) sessionId = event.session;
           if (event.delta) output += event.delta;
-          update(event.tokens != null ? {tokens: event.tokens} : {text:output}, event.session, event.status);
+          update({text:output, ...(event.tokens != null && {tokens:event.tokens}), ...(event.cost != null && {cost:event.cost})}, event.session, event.status);
         }, { id, ...effective });
         finalState = outcome(true, output, Boolean(sessionId));
         update({ ok: true });
@@ -595,6 +648,7 @@ export function CommandRail({
   };
 
   const handleViewDiff = async (filePath: string) => {
+    const version = ++diffVersion.current;
     if (selectedDiffFile === filePath) {
       setSelectedDiffFile(null);
       return;
@@ -603,6 +657,7 @@ export function CommandRail({
     setDiffLoading(true);
     setFileDiffText("");
     const res = await fetchGitFileDiff(activeRepoRoot, filePath);
+    if (version !== diffVersion.current) return;
     setDiffLoading(false);
     setFileDiffText(res.ok ? res.diff : res.error);
   };
@@ -643,6 +698,18 @@ export function CommandRail({
   const handleSpawnTask = async (e: FormEvent) => {
     e.preventDefault();
     if (!spawnPrompt.trim()) return;
+    if (fleetMode) {
+      if (!fleet.length || fleet.length + managed.length > 8 || fleet.some(agent => !installed.includes(agent))) {
+        flash("Choose installed agents within the eight-run limit.");
+        return;
+      }
+      setShowSpawn(false);
+      setSpawnPrompt("");
+      setFleetMode(false);
+      setFleet([]);
+      await Promise.allSettled(fleet.map(target => dispatchMessage(spawnPrompt,target,activeRepoRoot ?? undefined,undefined,true,defaultPolicy)));
+      return;
+    }
     if (dependency) {
       changeQueue(crypto.randomUUID(), {parent: dependency, target: spawnTarget, prompt: spawnPrompt.trim(), paused:false});
       setDependency("");
@@ -669,12 +736,15 @@ export function CommandRail({
     await dispatchMessage(prompt, spawnTarget, cwd, undefined, true, policy);
   };
 
+  const changes = gitDetails && totals(gitDetails);
+  const openTools = () => {setPanel("tools");setChatSettings(false);setSettingsOpen(false);};
+  const observed = (activity?.agentSessions ?? []).filter(s => s.status === "active" && !threads.some(t=>t.session===s.sessionId));
   const activeProjectName = activeRepoRoot
     ? folderName(activeRepoRoot)
     : gitDetails?.root
       ? folderName(gitDetails.root)
       : "No project";
-  const activeBranch = gitDetails?.branch || activity?.git?.branch || "";
+  const activeBranch = gitDetails?.branch || (activity?.git?.root === activeRepoRoot ? activity?.git?.branch : "") || "";
   const roundedEdge =
     mode === "popout"
       ? "rounded-xl border"
@@ -686,6 +756,7 @@ export function CommandRail({
     <aside
       hidden={hidden}
       data-testid="command-rail"
+      onKeyDown={e => { if (e.key === "Escape" && panel) {e.preventDefault();setPanel(null);} }}
       className={cn(
         "deck flex h-full flex-col overflow-hidden text-[13px] shadow-2xl select-text",
         shellCls,
@@ -693,6 +764,7 @@ export function CommandRail({
         className,
       )}
       style={{ width: mode === "rail" ? config.width : "100%" }}
+      data-attention={attentionCount > 0}
     >
       {/* Header — 1 clean row */}
       <header
@@ -712,6 +784,9 @@ export function CommandRail({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          <button type="button" aria-label="Connections" title="Connections" onClick={openTools} className="connections-button">
+            <Icon name="plug" className="size-4"/>{tools.inventory.running.length > 0 && <span/>}
+          </button>
           {mode === "rail" && onTogglePin ? (
             <button
               type="button"
@@ -753,7 +828,7 @@ export function CommandRail({
             aria-label="Rail settings"
             aria-pressed={settingsOpen}
             title="Settings"
-            onClick={() => setSettingsOpen((o) => !o)}
+            onClick={() => {setPanel(null);setSettingsOpen(o => !o);}}
             className={cn("rounded p-1 transition-colors", hoverBg, settingsOpen ? accentText : mutedCls)}
           >
             <Icon name="settings" className="h-3.5 w-3.5" />
@@ -779,7 +854,20 @@ export function CommandRail({
       ) : null}
 
       {/* Main body: either inline Settings or Tabbed Workspace */}
-      {settingsOpen ? (
+      {panel === "tools" ?
+        <Connections tools={tools} draft={chatInput} back={()=>setPanel(null)}
+          github={()=>{setPanel(null);setActiveTab("deploy");}}
+          select={target=>{setChatTarget(target);setPanel(null);if (chatSending) handleNewThread(target);flash(target + " selected");}}/>
+        : panel === "review" && gitDetails ?
+        <Review git={gitDetails} back={()=>setPanel(null)} refresh={()=>void refreshGit(activeRepoRoot)}
+          draft={text=>{
+            if (!showChatbox) {flash("Enable the composer in Settings first.");return;}
+            setChatInput(prev=>prev ? prev+"\n\n"+text : text);
+            if (chatTarget === "shell") setChatTarget("codex");
+            setPanel(null);setActiveTab("chats");setSelectedSession(null);setSelectedSessionKey(null);
+            flash("Draft prepared. Check the destination before sending.");
+          }}/>
+        : settingsOpen ? (
         <div className="flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-[13px]">
           <div className="flex items-center justify-between">
             <span className="font-semibold tracking-tight">Settings</span>
@@ -934,6 +1022,17 @@ export function CommandRail({
             />
           </section>
 
+          <button className="link-action" onClick={openTools}>Manage connections →</button>
+          {mode === "rail" && <label className="between">Summon with Ctrl / ⌘ + Shift + Space
+            <input type="checkbox" checked={shortcut} onChange={e => void changeShortcut(e.target.checked)}/>
+          </label>}
+          <label className="between">Play attention sound
+            <input type="checkbox" checked={sound} onChange={e => {
+              setSound(e.target.checked);
+              localStorage.setItem("fd.sound", e.target.checked ? "on" : "off");
+            }}/>
+          </label>
+          <button className="link-action" onClick={() => void attentionSound(false,true)}>Preview sound</button>
           <label className="between">Desktop notifications
             <input type="checkbox" checked={notifications} onChange={e => {
               setNotifications(e.target.checked);
@@ -967,18 +1066,21 @@ export function CommandRail({
       ) : (
         <>
           <div className="workspace">
-            <div className="min-w-0">
-              <strong className="block truncate">{activeProjectName}</strong>
-              <p className="truncate">{isTauriRuntime() ? activeBranch || "No branch selected" : "Browser preview · Desktop tools offline"}</p>
-            </div>
-            {projects.length > 0 && <select aria-label="Switch project" value={activeRepoRoot ?? ""} onChange={e => {
+            <div className="min-w-0 flex-1">
+              {projects.length === 0 && <strong>{activeProjectName}</strong>}
+              {projects.length > 0 && <select aria-label="Switch project" value={activeRepoRoot ?? ""} onChange={e => {
               setActiveRepoRoot(e.target.value);
               setGitDetails(null);
               setSelectedDiffFile(null);
             }}>
               {!projects.some(p => p.path === activeRepoRoot) && <option value={activeRepoRoot ?? ""}>{activeProjectName}</option>}
               {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
-            </select>}
+              </select>}
+              <p className="truncate">{isTauriRuntime() ? activeBranch || "No branch selected" : "Browser preview · Desktop tools offline"}</p>
+            </div>
+            {gitDetails && changes && <button className="change-count" onClick={()=>setPanel("review")} aria-label="Review workspace changes">
+              <Icon name="branch" className="size-4"/>{gitDetails.files.length} files <em>+{changes.plus}</em> <i>−{changes.minus}</i>
+            </button>}
           </div>
           <nav
             role="tablist"
@@ -1197,9 +1299,7 @@ export function CommandRail({
                                 </span>
                               </button>
                               {open ? (
-                                <pre className={cn("mt-1.5 max-h-40 overflow-auto rounded border p-2 font-mono text-[12px] leading-relaxed", borderCls, subtleBg)}>
-                                  {diffLoading ? "Loading diff…" : fileDiffText}
-                                </pre>
+                                <Diff text={diffLoading ? "Loading diff…" : fileDiffText}/>
                               ) : null}
                             </li>
                           );
@@ -1236,7 +1336,7 @@ export function CommandRail({
                     </span>
                     <button
                       type="button"
-                      onClick={handleNewThread}
+                      onClick={()=>handleNewThread()}
                       className={cn("flex items-center gap-0.5 text-[12px]", accentText)}
                     >
                       <Icon name="plus" className="h-3 w-3" />
@@ -1347,6 +1447,7 @@ export function CommandRail({
                             <div className={cn("flex items-center justify-between font-mono text-[12px]", mutedCls)}>
                               <span>
                                 {m.role === "user" ? `you → ${m.target}` : m.target}
+                                {m.cost !== undefined ? " · $" + m.cost.toFixed(4) : ""}
                                 {m.tokens !== undefined ? " · " + m.tokens + " output tokens" : ""}
                                 {m.durationMs !== undefined ? ` · ${m.durationMs}ms` : ""}
                               </span>
@@ -1378,10 +1479,13 @@ export function CommandRail({
             {activeTab === "tasks" ? (
               <div className={cn("divide-y", divideCls)}>
                 <section className="inbox-head">
-                  <div><h2>{attentionCount ? attentionCount === 1 ? "1 needs attention" : attentionCount + " need attention" : "All caught up"}</h2>
-                    <small>{managed.length} managed runs · {activity?.agentSessions.filter(s => s.status === "active").length ?? 0} active sessions detected</small>
+                  <div className="min-w-0">
+                    <h2>{attentionCount ? attentionCount + (attentionCount === 1 ? " decision" : " decisions") : managed.length ? "In progress" : "Inbox clear"}</h2>
+                    <small>{managed.length} managed · {observed.length} observed</small>
                   </div>
-                  <button className="primary" onClick={() => { setShowSpawn(v => !v); setPolicy(defaultPolicy); }}>{showSpawn ? "Cancel" : "＋ New task"}</button>
+                  <button className="primary" onClick={() => {setShowSpawn(v=>!v);setPolicy(defaultPolicy);setFleetMode(false);setFleet([]);setDependency("");}}>
+                    {showSpawn ? "Cancel" : "＋ New task"}
+                  </button>
                 </section>
                 {!showSpawn && [...waiting, ...failures].map(t => (
                   <section key={t.id} className="request">
@@ -1400,7 +1504,7 @@ export function CommandRail({
                     }}>
                       <textarea aria-label={"Reply to " + t.target} placeholder="Write a reply…" value={replyNotes[t.id] ?? ""}
                         onChange={e => setReplyNotes(prev => ({...prev,[t.id]:e.target.value}))}/>
-                      <div className="between"><small>Resume {t.target} · {t.policy?.writable ? "Workspace write" : t.target === "codex" ? "Read only" : "CLI policy"}</small>
+                      <div className="between"><small>Resume {t.target} · {t.policy?.writable ? "Workspace write" : t.target === "codex" ? "Read only" : t.policy?.plan ? "Plan mode" : "CLI policy"}</small>
                         <button className="primary" disabled={!replyNotes[t.id]?.trim()}>Send reply ↑</button></div>
                     </form> : <button onClick={() => openThread(t)}>View conversation →</button>}
                   </section>
@@ -1420,15 +1524,25 @@ export function CommandRail({
                     }}/>;
                 })}
                 {/* Pending approvals */}
-                <section className="px-3 py-2">
+                <section className={cn("px-3 py-2",!showSpawn && !questions.length && "sr-only")}>
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       {showSpawn ? "Launch a managed task" : "Permissions"}
                     </span>
                   </div>
                   {showSpawn ? (
-                    <form onSubmit={(e) => void handleSpawnTask(e)} className={cn("mb-2 space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
-                      <div className="flex gap-1.5">
+                    <form onSubmit={(e) => void handleSpawnTask(e)} className={cn("launcher mb-2 space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
+                      <div className="switcher">
+                        <button type="button" aria-pressed={!fleetMode} onClick={()=>setFleetMode(false)}>Single agent</button>
+                        <button type="button" aria-pressed={fleetMode} onClick={()=>{setFleetMode(true);setDependency("");setSpawnBranch("");}}>Parallel review</button>
+                      </div>
+                      {fleetMode ? <fieldset className="fleet-options">
+                        {installed.length ? installed.map(agent=><label key={agent}>
+                          <input type="checkbox" checked={fleet.includes(agent)}
+                            onChange={e=>setFleet(prev=>e.target.checked ? [...prev,agent] : prev.filter(a=>a!==agent))}/> {agent}
+                        </label>) : <button type="button" onClick={openTools}>Find installed agents →</button>}
+                        <p className="detail">Each selected agent receives this task in the same folder. Codex is read only. Other CLIs use their own permissions. Each run has a 3 minute limit and can incur charges.</p>
+                      </fieldset> : <div className="flex gap-1.5">
                         <select
                           value={spawnTarget}
                           onChange={(e) => {setSpawnTarget(e.target.value as QuickCommandTarget);setPolicy(defaultPolicy);}}
@@ -1447,13 +1561,14 @@ export function CommandRail({
                           placeholder="Optional new branch"
                           className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[12px]", borderCls)}
                         />
-                      </div>
-                      <input
+                      </div>}
+                      <textarea rows={3}
                         value={spawnPrompt}
                         onChange={(e) => setSpawnPrompt(e.target.value)}
                         placeholder="Describe the task…"
                         className={cn("w-full rounded border bg-transparent px-2 py-1 text-[13px]", borderCls)}
                       />
+                      {!fleetMode && <>
                       <label className="between">Start
                         <select aria-label="Task dependency" value={dependency} onChange={e => {setDependency(e.target.value);setPolicy(defaultPolicy);setSpawnBranch("");}}>
                           <option value="">Now</option>
@@ -1462,21 +1577,30 @@ export function CommandRail({
                         </select>
                       </label>
                       {!dependency && <div className="between">
-                        <select aria-label="Task access" disabled={spawnTarget !== "codex"} value={spawnTarget === "codex" ? String(policy.writable) : "cli"}
+                        {spawnTarget === "claude" ? <select aria-label="Claude permissions" value={policy.plan ? "plan" : "default"} onChange={e=>setPolicy({...policy,plan:e.target.value==="plan"})}>
+                          <option value="default">CLI policy</option><option value="plan">Plan mode</option>
+                        </select> : <select aria-label="Task access" disabled={spawnTarget !== "codex"} value={spawnTarget === "codex" ? String(policy.writable) : "cli"}
                           onChange={e => setPolicy({...policy, writable:e.target.value === "true"})}>
                           {spawnTarget === "codex" ? <><option value="false">Read only</option><option value="true">Workspace write</option></> : <option value="cli">CLI policy</option>}
-                        </select>
+                        </select>}
                         <select aria-label="Runtime limit" value={policy.timeout} onChange={e => setPolicy({...policy,timeout:Number(e.target.value)})}>
                           {[1,3,10,30].map(n => <option key={n} value={60*n}>{n} min limit</option>)}
                         </select>
                       </div>}
-                      <p className="detail">{dependency ? "Review before launch in the parent workspace. No automatic sharing." : spawnTarget === "codex" ? "Applies to this Codex session, including replies." : "File and network access follow your local CLI configuration."}</p>
+                      {!dependency && spawnTarget==="claude" && <label className="between">Estimated spend per turn
+                        <select aria-label="Claude estimated limit" value={policy.budget ?? ""} onChange={e=>setPolicy({...policy,budget:Number(e.target.value)||undefined})}>
+                          <option value="">No limit</option>
+                          {[1,3,5,10,25].map(n=><option key={n} value={n}>USD {n}</option>)}
+                        </select>
+                      </label>}
+                      <p className="detail">{dependency ? "Review before launch in the parent workspace. No automatic sharing." : spawnTarget === "codex" ? "Applies to this Codex session, including replies." : spawnTarget === "claude" ? "Claude estimates spend. Actual cost can exceed the limit, which resets on each reply." : "File and network access follow your local CLI configuration."}</p>
+                      </>}
                       <button
                         type="submit"
-                        disabled={busyKey === "spawn" || !spawnPrompt.trim()}
+                        disabled={busyKey === "spawn" || !spawnPrompt.trim() || (fleetMode && !fleet.length)}
                         className={cn("w-full rounded py-1 text-[12px] font-medium text-[#0b0d11] disabled:opacity-40", accentLine)}
                       >
-                        {dependency ? "Queue for review" : "Run Task"}
+                        {fleetMode ? "Launch " + fleet.length + " agents" : dependency ? "Queue for review" : "Run Task"}
                       </button>
                     </form>
                   ) : null}
@@ -1522,24 +1646,41 @@ export function CommandRail({
                   )}
                 </section>
 
-                <section className="px-3 py-2">
-                  <div className="between"><h3>Managed agents</h3></div>
-                  {!managed.length && <p className="detail">Launch a task to track progress and answer questions here.</p>}
+                {(managed.length > 0 || observed.length > 0) && <section className="px-3 py-2">
+                  <div className="between"><h3>Live sessions</h3></div>
                   {managed.map(t => <div className="run-row" key={t.id}>
                     <button className="min-w-0 text-left" onClick={() => openThread(t)}>
                       <b>{t.target} · {t.detail}</b><small>{t.title}</small>
-                      <small>{t.policy?.writable ? "Workspace write" : t.target === "codex" ? "Read only" : "CLI policy"} · {(t.policy?.timeout ?? 180)/60} min</small>
+                      <small>{t.policy?.writable ? "Workspace write" : t.target === "codex" ? "Read only" : t.policy?.plan ? "Plan mode" : "CLI policy"} · {(t.policy?.timeout ?? 180)/60} min</small>
                     </button>
                     <button className="danger" onClick={() => void stop(t.id)}>Stop</button>
                   </div>)}
-                  {activity?.agentSessions.filter(s => s.status === "active").slice(0,4).map(a =>
+                  {observed.slice(0,4).map(a =>
                     <button key={a.source + a.sessionId} className="run-row" onClick={() => {setActiveTab("chats");void handleOpenSession(a);}}>
                       <span><b>{a.source} · Observed</b><small>{a.summary}</small></span>
                       <small>View →</small>
                     </button>)}
-                </section>
+                </section>}
+                {!showSpawn && <section className="inbox-links">
+                  <button className="quick-link" onClick={openTools}><Icon name="plug" className="size-5"/>
+                    <span><b>Connections</b><small>{tools.inventory.running.slice(0,4).join(" · ") || "Add an app or select an agent"}</small></span>
+                    <span>{installed.length} CLIs ›</span>
+                  </button>
+                  {gitDetails && <button className="quick-link" onClick={()=>setPanel("review")}><Icon name="branch" className="size-5"/>
+                    <span><b>Review changes</b><small>{gitDetails.files[0]?.path || "View recent commits"}</small></span><span>{gitDetails.files.length} files ›</span>
+                  </button>}
+                </section>}
+                {!showSpawn && threads.some(t=>t.updated && t.state !== "running") && <section className="px-3 py-2">
+                  <h3>Latest results</h3>
+                  {threads.filter(t=>t.updated && t.state !== "running").sort((a,b)=>b.updated!-a.updated!).slice(0,3).map(t=>
+                    <button className="run-row" key={t.id} onClick={()=>openThread(t)}>
+                      <span><b>{t.target} · {t.state && statusLabel[t.state]}</b><small>{t.messages.at(-1)?.text || t.title}</small></span>
+                      <small>{new Date(t.updated!).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</small>
+                    </button>)}
+                </section>}
                 {/* Active terminal tasks */}
-                <section className="px-3 py-2">
+                <details className="terminal-list">
+                  <summary>Observed terminals ({activity?.terminalTasks.length ?? 0})</summary><section className="px-3 py-2">
                   <div className={cn("mb-1.5 text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                     Observed terminals ({activity?.terminalTasks.length ?? 0})
                   </div>
@@ -1566,7 +1707,7 @@ export function CommandRail({
                       ))}
                     </ul>
                   )}
-                </section>
+                </section></details>
               </div>
             ) : null}
 
@@ -1575,6 +1716,7 @@ export function CommandRail({
                 <section className="px-3 py-2">
                   <h3>Recent runs</h3>
                   <p className="detail">{threads.filter(t => t.state === "complete").length} completed threads · {threads.flatMap(t => t.messages).reduce((n,m) => n + (m.tokens ?? 0),0).toLocaleString()} reported output tokens</p>
+                  {threads.some(t=>t.messages.some(m=>m.cost != null)) && <p className="detail">Reported cost: ${threads.flatMap(t=>t.messages).reduce((sum,m)=>sum+(m.cost ?? 0),0).toFixed(4)} · reporting agents only</p>}
                   {threads.filter(t => t.updated).sort((a,b) => b.updated! - a.updated!).map(t =>
                     <button key={t.id} className="run-row" onClick={() => openThread(t)}>
                       <span><b>{t.target} · {t.state && statusLabel[t.state]}</b><small>{t.title}</small></span>
@@ -1762,7 +1904,8 @@ export function CommandRail({
                     onClick={() => { setChatTarget(agent); setChatSettings(false); flash(agent + " selected. Send a prompt to verify login."); }}>
                     <span>{agent}</span><small>{!installed.includes(agent) ? "Not found" : chatTarget === agent ? "Selected" : "Connect"}</small>
                   </button>)}
-                <strong>Chat settings</strong>
+                <button type="button" className="link-action" onClick={openTools}>All connections & custom apps →</button>
+                <strong className="block mt-3">Chat settings</strong>
                 <label>Large chat text<input type="checkbox" checked={largeText} onChange={e => {
                   setLargeText(e.target.checked);
                   localStorage.setItem("fd.largeChat", String(e.target.checked));
@@ -1773,7 +1916,7 @@ export function CommandRail({
                 }} /></label>
                 <p>{chatTarget === "shell" ? "Shell runs local commands. Use the arrow to execute." : "Install and sign in to the selected CLI locally. Switching agents or projects starts a new conversation."}</p>
               </section>}
-              <textarea data-testid="rail-chat-input" aria-label="Message" rows={2}
+              <textarea ref={composer} data-testid="rail-chat-input" aria-label="Message" rows={2}
                 style={{fontSize: largeText ? 16 : 14}}
                 value={chatInput} onChange={e => setChatInput(e.target.value)}
                 onKeyDown={e => {

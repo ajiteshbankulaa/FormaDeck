@@ -2,7 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime, type QuickCommandTarget } from "./daemon";
 
-export type StreamEvent = { delta?: string; session?: string; status?: string; tokens?: number };
+export type StreamEvent = { delta?: string; session?: string; status?: string; tokens?: number; cost?: number };
 
 export async function installedAgents() {
   return isTauriRuntime() ? invoke<QuickCommandTarget[]>("installed_agents") : [];

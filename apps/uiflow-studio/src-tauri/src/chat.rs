@@ -17,9 +17,19 @@ pub struct Options {
     id: String,
     timeout: u64,
     writable: bool,
+    budget: Option<u32>,
+    #[serde(default)]
+    plan: bool,
 }
 
-const AGENTS: [&str; 4] = ["codex", "gemini", "claude", "opencode"];
+const AGENTS: [&str; 6] = [
+    "codex",
+    "gemini",
+    "claude",
+    "opencode",
+    "copilot",
+    "cursor-agent",
+];
 
 // The desktop host need not inherit the PATH of a developer shell.
 #[cfg(windows)]
@@ -76,7 +86,8 @@ fn resolve(agent: &str) -> Option<Command> {
                 "codex" => "@openai/codex/bin/codex.js",
                 "gemini" => "@google/gemini-cli/dist/index.js",
                 "claude" => "@anthropic-ai/claude-code/cli.js",
-                _ => "opencode-ai/bin/opencode",
+                "opencode" => "opencode-ai/bin/opencode",
+                _ => continue,
             });
             if script.is_file() {
                 let mut cmd = Command::new("node");
@@ -104,6 +115,23 @@ pub async fn installed_agents() -> Vec<String> {
 fn parse(v: &Value) -> Option<Value> {
     let kind = v["type"].as_str()?;
     let text = match kind {
+        "session.start" | "session.resume" if v["data"]["sessionId"].is_string() => {
+            return Some(json!({"session":v["data"]["sessionId"]}))
+        }
+        "assistant.message" => v["data"]["content"].as_str()?,
+        "session.error" => {
+            return Some(
+                json!({"error":v["data"]["message"].as_str().unwrap_or("Copilot session failed")}),
+            )
+        }
+        "result" if v["is_error"] == true => {
+            return Some(
+                json!({"error":v["result"].as_str().unwrap_or("Provider returned an error")}),
+            )
+        }
+        "result" if v["total_cost_usd"].is_number() => {
+            return Some(json!({"cost":v["total_cost_usd"],"tokens":v["usage"]["output_tokens"]}))
+        }
         "turn.completed" => return Some(json!({"tokens":v["usage"]["output_tokens"]})),
         "thread.started" => return Some(json!({"session":v["thread_id"]})),
         "init" | "system" if v["session_id"].is_string() => {
@@ -120,7 +148,13 @@ fn parse(v: &Value) -> Option<Value> {
                 json!({"error":v["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("Agent failed")}),
             )
         }
-        "turn.started" | "item.started" | "tool_use" | "step_start" => {
+        "item.started" if v["item"]["type"] == "command_execution" => {
+            return Some(json!({"status":"Running a command"}))
+        }
+        "item.completed" if v["item"]["type"] == "file_change" => {
+            return Some(json!({"status":"Updated files"}))
+        }
+        "tool.execution_start" | "turn.started" | "item.started" | "tool_use" | "step_start" => {
             return Some(json!({"status":"Working…","session":v["sessionID"]}))
         }
         _ => return None,
@@ -137,6 +171,13 @@ fn run(
     cwd: Option<String>,
     channel: Channel<Value>,
 ) -> Result<(), String> {
+    if options
+        .budget
+        .is_some_and(|dollars| !(1..=100).contains(&dollars))
+        || ((options.budget.is_some() || options.plan) && agent != "claude")
+    {
+        return Err("Plan mode and a USD 1–100 estimated spend limit require Claude Code.".into());
+    }
     if options.writable && agent != "codex" {
         return Err("Workspace mode requires Codex".into());
     }
@@ -194,6 +235,12 @@ fn run(
             }
         }
         "claude" => {
+            if let Some(dollars) = options.budget {
+                cmd.arg("--max-budget-usd").arg(dollars.to_string());
+            }
+            if options.plan {
+                cmd.args(["--permission-mode", "plan"]);
+            }
             cmd.args([
                 "-p",
                 "--verbose",
@@ -201,6 +248,18 @@ fn run(
                 "stream-json",
                 "--include-partial-messages",
             ]);
+            if let Some(s) = id {
+                cmd.args(["--resume", s]);
+            }
+        }
+        "copilot" => {
+            cmd.arg("--output-format=json");
+            if let Some(s) = id {
+                cmd.arg(format!("--resume={s}"));
+            }
+        }
+        "cursor-agent" => {
+            cmd.args(["--print", "--output-format", "stream-json"]);
             if let Some(s) = id {
                 cmd.args(["--resume", s]);
             }
@@ -235,12 +294,25 @@ fn run(
             .last()
     });
     let stdout = child.inner().stdout.take().unwrap();
+    let reader_agent = agent.clone();
     let reader = thread::spawn(move || {
         let mut answered = false;
         let mut error = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if let Some(event) = parse(&v) {
+                let parsed = if reader_agent == "cursor-agent" && v["type"] == "assistant" {
+                    let text = v["message"]["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<String>();
+                    (!text.is_empty()).then(|| json!({"delta":text,"session":v["session_id"]}))
+                } else {
+                    parse(&v)
+                };
+                if let Some(event) = parsed {
                     if let Some(msg) = event["error"].as_str() {
                         error = Some(msg.to_owned());
                         continue;
@@ -303,6 +375,23 @@ pub async fn stream_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copilot_events_and_reported_costs() {
+        assert_eq!(
+            parse(&json!({"type":"session.start","data":{"sessionId":"123"}})).unwrap()["session"],
+            "123"
+        );
+        assert_eq!(
+            parse(&json!({"type":"assistant.message","data":{"content":"hello"}})).unwrap()
+                ["delta"],
+            "hello"
+        );
+        assert_eq!(
+            parse(&json!({"type":"result","total_cost_usd":0.03})).unwrap()["cost"],
+            0.03
+        );
+        assert!(parse(&json!({"type":"user.message","data":{"content":"secret"}})).is_none());
+    }
     #[test]
     fn separates_sessions_and_content() {
         assert_eq!(
