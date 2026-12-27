@@ -7,10 +7,14 @@
 mod bridge;
 mod chat;
 mod connections;
-mod supervisor;
 mod daemon;
+mod escalation;
+mod governance;
+mod licensing;
 mod overlays;
 mod sessions;
+mod supervisor;
+mod swarm;
 
 use serde_json::Value;
 use tauri::Manager;
@@ -274,17 +278,153 @@ fn uiflow_quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn uiflow_swarm_snapshot(hub: tauri::State<'_, swarm::SwarmHub>) -> swarm::SwarmSnapshot {
+    hub.snapshot()
+}
+
+#[tauri::command]
+fn uiflow_swarm_set_mode(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    mode: String,
+) -> Result<String, String> {
+    hub.set_mode(mode)
+}
+
+#[tauri::command]
+fn uiflow_swarm_release_lock(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    lock_id: String,
+) -> bool {
+    hub.release_lock_by_id(&lock_id)
+}
+
+#[tauri::command]
+fn uiflow_swarm_post_note(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    project_path: String,
+    author_agent: String,
+    kind: String,
+    body: String,
+) -> Result<swarm::BlackboardNote, String> {
+    hub.post_note(&project_path, &author_agent, &kind, &body, Vec::new())
+}
+
+#[tauri::command]
+fn uiflow_swarm_answer_question(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    id: String,
+    answer: String,
+) -> Result<swarm::SwarmQuestion, String> {
+    hub.answer_question(&id, &answer)
+}
+
+#[tauri::command]
+fn uiflow_swarm_dismiss_question(hub: tauri::State<'_, swarm::SwarmHub>, id: String) -> bool {
+    hub.dismiss_question(&id)
+}
+
+#[tauri::command]
+async fn uiflow_swarm_verify_task(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    project_path: String,
+    command: String,
+    handoff_id: Option<String>,
+) -> Result<swarm::VerificationReceipt, String> {
+    let hub_clone = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hub_clone.verify_task(&project_path, &command, handoff_id.as_deref())
+    })
+    .await
+    .map_err(|err| format!("Verify task failed: {err}"))?
+}
+
+#[tauri::command]
+fn uiflow_swarm_export_audit(
+    hub: tauri::State<'_, swarm::SwarmHub>,
+    format: String,
+) -> Result<String, String> {
+    hub.export_audit(&format)
+}
+
+#[tauri::command]
+fn uiflow_governance_scan(repo_root: String) -> Result<governance::ProjectGovernanceSnapshot, String> {
+    governance::scan_project_governance(&repo_root)
+}
+
+#[tauri::command]
+fn uiflow_governance_sync_rules(
+    repo_root: String,
+    source_name: String,
+    target_names: Vec<String>,
+) -> Result<usize, String> {
+    governance::sync_project_rules(&repo_root, &source_name, target_names)
+}
+
+#[tauri::command]
+fn uiflow_governance_save_policy(
+    repo_root: String,
+    policy: governance::ProjectPolicy,
+) -> Result<governance::ProjectPolicy, String> {
+    governance::save_project_policy(&repo_root, policy)
+}
+
+#[tauri::command]
+fn uiflow_escalation_get_config() -> escalation::EscalationConfig {
+    escalation::load_config()
+}
+
+#[tauri::command]
+fn uiflow_escalation_save_config(
+    config: escalation::EscalationConfig,
+) -> Result<escalation::EscalationConfig, String> {
+    escalation::save_config(config)
+}
+
+#[tauri::command]
+async fn uiflow_escalation_send(
+    kind: String,
+    title: String,
+    body: String,
+    project: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        escalation::send_remote_escalation(&kind, &title, &body, &project)
+    })
+    .await
+    .map_err(|err| format!("Escalation task failed: {err}"))?
+}
+
+#[tauri::command]
+fn uiflow_license_get_entitlements() -> licensing::EntitlementState {
+    licensing::get_entitlements()
+}
+
+#[tauri::command]
+fn uiflow_license_activate(token: String) -> Result<licensing::EntitlementState, String> {
+    licensing::activate_license(&token)
+}
+
+#[tauri::command]
+fn uiflow_license_clear() -> Result<licensing::EntitlementState, String> {
+    licensing::clear_license()
+}
+
 pub fn run() {
     let bridge_runtime = bridge::BridgeRuntime::default();
     let setup_runtime = bridge_runtime.clone();
+    let swarm_hub = swarm::SwarmHub::load_default();
+    let mcp_hub = swarm_hub.clone();
     let result = tauri::Builder::default()
         .manage(overlays::RailStateStore::default())
         .manage(bridge_runtime)
         .manage(supervisor::Registry::default())
+        .manage(swarm_hub)
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
+            swarm::spawn_mcp_http_server(mcp_hub);
             let rail_store = app.state::<overlays::RailStateStore>();
             overlays::init_main_rail(app.handle(), &rail_store);
             Ok(())
@@ -323,6 +463,23 @@ pub fn run() {
             uiflow_open_popout,
             uiflow_set_popout_always_on_top,
             uiflow_quit_app,
+            uiflow_swarm_snapshot,
+            uiflow_swarm_set_mode,
+            uiflow_swarm_release_lock,
+            uiflow_swarm_post_note,
+            uiflow_swarm_answer_question,
+            uiflow_swarm_dismiss_question,
+            uiflow_swarm_verify_task,
+            uiflow_swarm_export_audit,
+            uiflow_governance_scan,
+            uiflow_governance_sync_rules,
+            uiflow_governance_save_policy,
+            uiflow_escalation_get_config,
+            uiflow_escalation_save_config,
+            uiflow_escalation_send,
+            uiflow_license_get_entitlements,
+            uiflow_license_activate,
+            uiflow_license_clear,
         ])
         .on_window_event(|window, event| {
             if window.label() == overlays::MAIN_LABEL {

@@ -2,9 +2,16 @@ import { useMemo, useState, type FormEvent } from "react";
 import { statusLabel, type Policy } from "../../lib/control";
 import type {
   GitDetailsSnapshot,
+  ProjectGovernanceSnapshot,
   ProjectInfo,
+  ProjectPolicy,
   QuickCommandTarget,
   SyncedAgentSession,
+} from "../../lib/daemon";
+import {
+  saveProjectPolicy,
+  scanProjectGovernance,
+  syncProjectRules,
 } from "../../lib/daemon";
 import { cn } from "../../lib/format";
 import { Icon } from "../icons";
@@ -147,6 +154,22 @@ export function FolderTreeView(props: FolderTreeViewProps) {
 
   const { borderCls, divideCls, mutedCls, subtleBg, hoverBg, accentText } = theme;
   const [gitOpenFor, setGitOpenFor] = useState<string | null>(null);
+  const [govOpenFor, setGovOpenFor] = useState<string | null>(null);
+  const [govData, setGovData] = useState<Record<string, ProjectGovernanceSnapshot>>({});
+  const [govMsg, setGovMsg] = useState<string>("");
+
+  const openGovernance = (folderId: string, path: string) => {
+    if (govOpenFor === folderId) {
+      setGovOpenFor(null);
+      return;
+    }
+    setGovOpenFor(folderId);
+    setGovMsg("");
+    void scanProjectGovernance(path).then((res) => {
+      if (res.ok) setGovData((prev) => ({ ...prev, [folderId]: res.data }));
+      else setGovMsg(res.error);
+    });
+  };
 
   const folders = useMemo<FolderItem[]>(() => {
     const resumedIds = new Set(threads.map((t) => t.session).filter(Boolean));
@@ -580,7 +603,134 @@ export function FolderTreeView(props: FolderTreeViewProps) {
                       {gitOpen ? "Hide Git" : "Git & Worktrees"}
                     </button>
                   ) : null}
+                  {folder.path ? (
+                    <button
+                      type="button"
+                      onClick={() => openGovernance(folder.id, folder.path!)}
+                      className={cn("hover:underline", mutedCls)}
+                    >
+                      {govOpenFor === folder.id ? "Hide Tools" : "Tools & Policy"}
+                    </button>
+                  ) : null}
                 </div>
+
+                {/* Collapsible Project Tools & Policy Hub */}
+                {govOpenFor === folder.id && folder.path ? (
+                  <div className={cn("mt-1.5 space-y-2 rounded-md border p-2 text-[11.5px]", borderCls, subtleBg)}>
+                    {(() => {
+                      const snap = govData[folder.id];
+                      const policy: ProjectPolicy = snap?.policy ?? {
+                        profile: "safe-edit",
+                        maxRuntimeSecs: 600,
+                        spendCapUsd: 5,
+                        allowShell: true,
+                      };
+                      const existingSource = snap?.rules.find((r) =>
+                        ["AGENTS.md", "CLAUDE.md", ".cursorrules"].includes(r.name) && r.exists,
+                      );
+                      return (
+                        <>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className={cn("font-semibold uppercase tracking-wider text-[10.5px]", mutedCls)}>
+                                Agent Rules &amp; MCP
+                              </span>
+                              {existingSource ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void syncProjectRules(folder.path!, existingSource.name, [
+                                      "AGENTS.md",
+                                      "CLAUDE.md",
+                                      ".cursorrules",
+                                      ".github/copilot-instructions.md",
+                                    ]).then((res) => {
+                                      setGovMsg(
+                                        res.ok
+                                          ? `Synced ${existingSource.name} → ${res.count} file(s)`
+                                          : res.error,
+                                      );
+                                      void scanProjectGovernance(folder.path!).then((s) => {
+                                        if (s.ok) setGovData((prev) => ({ ...prev, [folder.id]: s.data }));
+                                      });
+                                    });
+                                  }}
+                                  className={cn("text-[11px] font-medium hover:underline", accentText)}
+                                >
+                                  Sync {existingSource.name}
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(snap?.rules ?? []).map((r) => (
+                                <span
+                                  key={r.name}
+                                  className={cn(
+                                    "font-mono text-[10.5px]",
+                                    r.exists ? "text-[#34d399]" : mutedCls,
+                                  )}
+                                >
+                                  {r.exists ? "✓" : "○"} {r.name}
+                                </span>
+                              ))}
+                            </div>
+                            {snap && snap.mcpServers.length > 0 ? (
+                              <div className={cn("text-[11px]", mutedCls)}>
+                                MCP: <span className="font-mono">{snap.mcpServers.join(", ")}</span>
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <div className="space-y-1 border-t pt-1.5" style={{ borderColor: "var(--line)" }}>
+                            <div className={cn("font-semibold uppercase tracking-wider text-[10.5px]", mutedCls)}>
+                              Policy Profile
+                            </div>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(["review-only", "safe-edit", "autonomous"] as ProjectPolicy["profile"][]).map(
+                                (prof) => (
+                                  <button
+                                    key={prof}
+                                    type="button"
+                                    onClick={() => {
+                                      const next = { ...policy, profile: prof };
+                                      void saveProjectPolicy(folder.path!, next).then((res) => {
+                                        if (res.ok) {
+                                          setGovData((prev) =>
+                                            prev[folder.id]
+                                              ? { ...prev, [folder.id]: { ...prev[folder.id]!, policy: res.policy } }
+                                              : prev,
+                                          );
+                                          setGovMsg(`Policy: ${prof}`);
+                                        }
+                                      });
+                                    }}
+                                    className={cn(
+                                      "rounded border px-1.5 py-0.5 text-[10.5px]",
+                                      policy.profile === prof
+                                        ? cn("border-current font-semibold", accentText)
+                                        : borderCls,
+                                    )}
+                                  >
+                                    {prof === "review-only"
+                                      ? "Review"
+                                      : prof === "safe-edit"
+                                        ? "Safe Edit"
+                                        : "Auto"}
+                                  </button>
+                                ),
+                              )}
+                            </div>
+                            <div className={cn("flex items-center justify-between text-[10.5px]", mutedCls)}>
+                              <span>Cap: ${policy.spendCapUsd.toFixed(0)}</span>
+                              <span>Timeout: {policy.maxRuntimeSecs}s</span>
+                            </div>
+                          </div>
+                          {govMsg ? <div className={cn("text-[11px]", accentText)}>{govMsg}</div> : null}
+                        </>
+                      );
+                    })()}
+                  </div>
+                ) : null}
 
                 {/* Collapsible Git & Worktrees inside the folder */}
                 {gitOpen && folder.path && matchesActiveGit ? (

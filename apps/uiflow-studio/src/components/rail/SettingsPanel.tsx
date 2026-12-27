@@ -1,6 +1,20 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { attentionSound } from "../../lib/control";
-import { quitAppNative, type CustomSessionSource } from "../../lib/daemon";
+import {
+  activateLicense,
+  clearLicense,
+  DEFAULT_ESCALATION_CONFIG,
+  FREE_ENTITLEMENTS,
+  getEntitlements,
+  getEscalationConfig,
+  openExternalUrlNative,
+  quitAppNative,
+  saveEscalationConfig,
+  sendRemoteEscalation,
+  type CustomSessionSource,
+  type EntitlementState,
+  type EscalationConfig,
+} from "../../lib/daemon";
 import { cn } from "../../lib/format";
 import type {
   EdgeRailConfig,
@@ -54,6 +68,16 @@ export function SettingsPanel({
   const [srcFolder, setSrcFolder] = useState("");
   const [srcProject, setSrcProject] = useState("");
   const [srcCli, setSrcCli] = useState("");
+  const [entitlement, setEntitlement] = useState<EntitlementState>(FREE_ENTITLEMENTS);
+  const [licenseInput, setLicenseInput] = useState("");
+  const [licenseMsg, setLicenseMsg] = useState("");
+  const [escalation, setEscalation] = useState<EscalationConfig>(DEFAULT_ESCALATION_CONFIG);
+  const [escalationMsg, setEscalationMsg] = useState("");
+
+  useEffect(() => {
+    void getEntitlements().then(setEntitlement);
+    void getEscalationConfig().then(setEscalation);
+  }, []);
 
   const handleAddSource = (e: FormEvent) => {
     e.preventDefault();
@@ -375,6 +399,148 @@ export function SettingsPanel({
           onChange={(e) => onChangeNotifications(e.target.checked)}
         />
       </label>
+
+      {/* Plan & Billing (Open-Core Stripe Licensing) */}
+      <section data-testid="billing-section" className="space-y-2">
+        <div className="flex items-center justify-between">
+          <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
+            Plan &amp; Billing
+          </div>
+          <span className={cn("font-mono text-[11px] font-semibold uppercase", accentText)}>
+            {entitlement.tier}
+          </span>
+        </div>
+        <div className={cn("space-y-2 rounded-md border p-2.5 text-[12px]", borderCls, subtleBg)}>
+          <div className={mutedCls}>
+            {entitlement.tier === "free"
+              ? "Open-Source Core active (MPL-2.0). Upgrade for unlimited swarm pipelines, rule sync, AFK caps & Slack/Discord alerts."
+              : `${entitlement.email || "Licensed"} · ${entitlement.seats} seat(s)`}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => void openExternalUrlNative(`${entitlement.billingUrl}/checkout?tier=pro`)}
+              className={cn("rounded border px-2 py-1 font-medium", borderCls, hoverBg)}
+            >
+              Upgrade Pro
+            </button>
+            <button
+              type="button"
+              onClick={() => void openExternalUrlNative(`${entitlement.billingUrl}/checkout?tier=team`)}
+              className={cn("rounded border px-2 py-1 font-medium", borderCls, hoverBg)}
+            >
+              Upgrade Team
+            </button>
+          </div>
+          <div className="flex gap-1.5">
+            <input
+              aria-label="License key"
+              placeholder="fdlic_v1.…"
+              value={licenseInput}
+              onChange={(e) => setLicenseInput(e.target.value)}
+              className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[11px]", borderCls)}
+            />
+            <button
+              type="button"
+              disabled={!licenseInput.trim()}
+              onClick={() => {
+                void (async () => {
+                  const res = await activateLicense(licenseInput.trim());
+                  if (res.ok) {
+                    setEntitlement(res.state);
+                    setLicenseInput("");
+                    setLicenseMsg(`Activated ${res.state.tier.toUpperCase()}`);
+                  } else {
+                    setLicenseMsg(res.error);
+                  }
+                })();
+              }}
+              className="primary"
+            >
+              Activate
+            </button>
+          </div>
+          {entitlement.tier !== "free" ? (
+            <button
+              type="button"
+              onClick={() => void clearLicense().then((s) => { setEntitlement(s); setLicenseMsg("Reverted to Free"); })}
+              className={cn("text-[11px] hover:underline", mutedCls)}
+            >
+              Remove license
+            </button>
+          ) : null}
+          {licenseMsg ? <div className={cn("text-[11px]", accentText)}>{licenseMsg}</div> : null}
+        </div>
+      </section>
+
+      {/* Remote Escalation Bridge */}
+      <section data-testid="escalation-section" className="space-y-2">
+        <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
+          Remote Escalation
+        </div>
+        <div className={cn("space-y-1.5 rounded-md border p-2.5 text-[12px]", borderCls, subtleBg)}>
+          <label className="between">
+            <span>Forward alerts to webhook</span>
+            <input
+              type="checkbox"
+              checked={escalation.enabled}
+              onChange={(e) => setEscalation({ ...escalation, enabled: e.target.checked })}
+            />
+          </label>
+          <select
+            aria-label="Escalation provider"
+            value={escalation.provider}
+            onChange={(e) =>
+              setEscalation({ ...escalation, provider: e.target.value as EscalationConfig["provider"] })
+            }
+            className={cn("w-full rounded border bg-transparent px-2 py-1 text-[11.5px]", borderCls)}
+          >
+            <option value="slack" className="bg-[#12151c] text-white">Slack Webhook</option>
+            <option value="discord" className="bg-[#12151c] text-white">Discord Webhook</option>
+            <option value="webhook" className="bg-[#12151c] text-white">Custom HTTPS Webhook</option>
+          </select>
+          <input
+            aria-label="Webhook URL"
+            placeholder="https://hooks.slack.com/services/…"
+            value={escalation.webhookUrl}
+            onChange={(e) => setEscalation({ ...escalation, webhookUrl: e.target.value })}
+            className={cn("w-full rounded border bg-transparent px-2 py-1 font-mono text-[11px]", borderCls)}
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  const res = await saveEscalationConfig(escalation);
+                  setEscalationMsg(res.ok ? "Saved" : res.error);
+                  if (res.ok) setEscalation(res.config);
+                })();
+              }}
+              className="primary flex-1"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  const res = await sendRemoteEscalation(
+                    "question",
+                    "FormaDeck test alert",
+                    "Remote escalation bridge is connected.",
+                    "",
+                  );
+                  setEscalationMsg(res.ok ? "Test sent" : res.error);
+                })();
+              }}
+              className={cn("rounded border px-2.5 py-1", borderCls, hoverBg)}
+            >
+              Test
+            </button>
+          </div>
+          {escalationMsg ? <div className={cn("text-[11px]", accentText)}>{escalationMsg}</div> : null}
+        </div>
+      </section>
 
       <div className={cn("border-t pt-3", borderCls)}>
         <button

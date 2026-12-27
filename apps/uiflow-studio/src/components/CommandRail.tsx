@@ -3,8 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { streamChat } from "../lib/chat";
 import { defaultPolicy, notify, outcome, stopManaged, type Policy } from "../lib/control";
 import {
+  answerSwarmQuestion,
   commitGitAll,
   createGitWorktree,
+  dismissSwarmQuestion,
+  EMPTY_SWARM_SNAPSHOT,
+  exportSwarmAudit,
   fetchDaemonSnapshot,
   fetchDeploymentsStatus,
   fetchGitDetails,
@@ -12,20 +16,25 @@ import {
   fetchLiveActivity,
   fetchProjects,
   fetchSessionTranscript,
+  fetchSwarmSnapshot,
   focusAppWindow,
   isTauriRuntime,
   killProcessNative,
   openExternalUrlNative,
   openLocalUrlNative,
   openPopoutWindow,
+  postSwarmNote,
   readSessionFile,
+  releaseSwarmLock,
   removeGitWorktree,
   resolveEscalationViaDaemon,
   runDockerAction,
   runQuickCommand,
   scanAllSessions,
   setPopoutAlwaysOnTop,
+  setSwarmMode,
   updateRailConfig,
+  verifySwarmTask,
   type CustomSessionSource,
   type DeploymentsSnapshot,
   type GitDetailsSnapshot,
@@ -33,6 +42,7 @@ import {
   type ProjectInfo,
   type QuickCommandTarget,
   type SessionTranscriptEntry,
+  type SwarmSnapshot,
   type SyncedAgentSession,
 } from "../lib/daemon";
 import { cn } from "../lib/format";
@@ -45,6 +55,7 @@ import { ChatDetailView } from "./rail/ChatDetailView";
 import { FolderTreeView } from "./rail/FolderTreeView";
 import { RuntimePanel } from "./rail/RuntimePanel";
 import { SettingsPanel } from "./rail/SettingsPanel";
+import { SwarmPanel } from "./rail/SwarmPanel";
 import {
   CHAT_STORAGE_KEY,
   DEFAULT_THREAD,
@@ -112,9 +123,10 @@ export function CommandRail({
 }: CommandRailProps) {
   const { config, showChatbox } = prefs;
 
-  const [view, setView] = useState<"folders" | "chat">(() =>
+  const [view, setView] = useState<"folders" | "swarm" | "chat">(() =>
     initialTab === "chats" ? "chat" : "folders",
   );
+  const [swarm, setSwarm] = useState<SwarmSnapshot>(EMPTY_SWARM_SNAPSHOT);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [panel, setPanel] = useState<"tools" | "review" | "runtime" | null>(() =>
@@ -232,6 +244,10 @@ export function CommandRail({
       }),
     [queue, threads],
   );
+  const pendingSwarmQuestions = useMemo(
+    () => swarm.questions.filter((q) => q.status === "pending"),
+    [swarm.questions],
+  );
   const readyCount = readyHandoffs.length;
 
   // Build Option C focus-locked Attention Queue ordered strictly by firstSeen ascending.
@@ -245,6 +261,16 @@ export function CommandRail({
         projectName: "Permission",
         chatTitle: q.detail,
         agent: q.agent,
+      });
+    }
+    for (const sq of pendingSwarmQuestions) {
+      raw.push({
+        kind: "swarm-question",
+        key: `swarm:${sq.id}`,
+        question: sq,
+        projectName: sq.projectPath ? folderName(sq.projectPath) : "Workspace",
+        chatTitle: "formadeck-mcp",
+        agent: sq.agent,
       });
     }
     for (const t of failures) {
@@ -301,7 +327,7 @@ export function CommandRail({
       }
     }
     return raw.sort((a, b) => (seen.get(a.key) ?? 0) - (seen.get(b.key) ?? 0));
-  }, [questions, failures, waiting, externalQuestions, readyHandoffs]);
+  }, [questions, pendingSwarmQuestions, failures, waiting, externalQuestions, readyHandoffs]);
 
   // Keep focus locked to the user's current item even when new items append.
   useEffect(() => {
@@ -338,7 +364,7 @@ export function CommandRail({
 
   useEffect(() => {
     const approvals = questions.length;
-    const questionCount = waiting.length + externalQuestions.length;
+    const questionCount = waiting.length + externalQuestions.length + pendingSwarmQuestions.length;
     const handoffs = readyCount;
     onAttention?.({
       waiting: approvals + questionCount + handoffs,
@@ -352,6 +378,7 @@ export function CommandRail({
     waiting.length,
     readyCount,
     questions.length,
+    pendingSwarmQuestions.length,
     externalQuestions.length,
     managed.length,
     observed.length,
@@ -527,6 +554,27 @@ export function CommandRail({
       window.clearTimeout(timer);
     };
   }, [customSources, mode]);
+
+  const refreshSwarm = useCallback(async () => {
+    const snap = await fetchSwarmSnapshot();
+    setSwarm(snap);
+  }, []);
+
+  // Poll formadeck-mcp Swarm hub so agent locks, blackboard notes, and ask_human stay live.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let timer: number;
+    const poll = async () => {
+      await refreshSwarm();
+      if (!disposed) timer = window.setTimeout(poll, 4000);
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [refreshSwarm]);
 
   // Poll approval brokers independently.
   useEffect(() => {
@@ -1206,12 +1254,16 @@ export function CommandRail({
           threads={threads}
           recentEvents={activity?.recentEvents ?? []}
           terminalTasks={activity?.terminalTasks ?? []}
+          auditEntries={swarm.audit}
           deployments={deployments}
           fallbackPorts={activity?.listeningPorts ?? []}
           fallbackContainers={activity?.dockerContainers ?? []}
           onBack={() => setPanel(null)}
           onOpenThread={openThread}
-          onRefreshDeployments={() => void refreshDeployments(activeRepoRoot)}
+          onRefreshDeployments={() => {
+            void refreshDeployments(activeRepoRoot);
+            void refreshSwarm();
+          }}
           onOpenExternal={(url) => void openExternalUrlNative(url)}
           onOpenLocal={(url) => void openLocalUrlNative(url)}
           onKillPort={(pid, port) => {
@@ -1226,6 +1278,21 @@ export function CommandRail({
               const res = await runDockerAction(name, action);
               flash(res.ok ? `${action}ed ${name}` : (res.error ?? "Failed"));
               void refreshDeployments(activeRepoRoot);
+            })();
+          }}
+          onExportAudit={(format) => {
+            void (async () => {
+              const res = await exportSwarmAudit(format);
+              if (!res.ok) {
+                flash(res.error);
+                return;
+              }
+              try {
+                await navigator.clipboard.writeText(res.data);
+                flash(`Copied ${format.toUpperCase()} audit export`);
+              } catch {
+                flash(`Prepared ${format.toUpperCase()} audit (${res.data.length} chars)`);
+              }
             })();
           }}
         />
@@ -1259,6 +1326,58 @@ export function CommandRail({
         />
       ) : (
         <>
+          {/* Clean 3-view top switcher: Projects (home) · Swarm · Audit */}
+          <nav
+            aria-label="Primary views"
+            className={cn("flex shrink-0 items-center border-b px-2", theme.borderCls)}
+          >
+            <button
+              type="button"
+              data-testid="view-projects"
+              aria-current={panel === null && view !== "swarm" ? "page" : undefined}
+              onClick={() => {
+                setPanel(null);
+                setView("folders");
+              }}
+              className={cn(
+                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
+                panel === null && view !== "swarm" ? theme.accentText : theme.mutedCls,
+                theme.hoverBg,
+              )}
+            >
+              Projects
+            </button>
+            <button
+              type="button"
+              data-testid="view-swarm"
+              aria-current={view === "swarm" ? "page" : undefined}
+              onClick={() => {
+                setPanel(null);
+                setView("swarm");
+                void refreshSwarm();
+              }}
+              className={cn(
+                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
+                view === "swarm" ? theme.accentText : theme.mutedCls,
+                theme.hoverBg,
+              )}
+            >
+              Swarm{swarm.locks.length > 0 ? ` (${swarm.locks.length})` : ""}
+            </button>
+            <button
+              type="button"
+              data-testid="view-audit"
+              onClick={openRuntime}
+              className={cn(
+                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
+                theme.mutedCls,
+                theme.hoverBg,
+              )}
+            >
+              Audit{runtimeActiveCount > 0 ? ` (${runtimeActiveCount})` : ""}
+            </button>
+          </nav>
+
           {/* Option C Focus-Locked Attention Queue Bar (only visible when ≥1 item waits) */}
           <AttentionQueue
             theme={theme}
@@ -1290,6 +1409,21 @@ export function CommandRail({
             }}
             onCopyFocusExternal={handleCopyFocusExternal}
             onDismissExternal={handleDismissExternal}
+            onAnswerSwarmQuestion={(id, answer) => {
+              void (async () => {
+                const res = await answerSwarmQuestion(id, answer);
+                if (res.ok) {
+                  setDraft(`swarm:${id}`, "");
+                  flash("Answer delivered to agent");
+                  void refreshSwarm();
+                } else {
+                  flash(res.error);
+                }
+              })();
+            }}
+            onDismissSwarmQuestion={(id) => {
+              void dismissSwarmQuestion(id).then(() => refreshSwarm());
+            }}
             onChangeQueue={changeQueue}
             onLaunchHandoff={(queueKey, item, parent, prompt) => {
               if (
@@ -1308,9 +1442,45 @@ export function CommandRail({
             onOpenSession={(s) => void handleOpenSession(s)}
           />
 
-          {/* Primary body: Folder Tree OR focused Chat Detail */}
+          {/* Primary body: Folder Tree, Swarm Hub, OR focused Chat Detail */}
           <div className={cn("rail-body flex-1 overflow-y-auto", largeText && view === "chat" && "large-chat")}>
-            {view === "chat" ? (
+            {view === "swarm" ? (
+              <SwarmPanel
+                theme={theme}
+                snapshot={swarm}
+                activeRepoRoot={activeRepoRoot}
+                onSetMode={(nextMode) => {
+                  void setSwarmMode(nextMode).then((res) => {
+                    if (res.ok) {
+                      setSwarm((prev) => ({ ...prev, mode: res.mode }));
+                      flash(res.mode === "autonomous" ? "Swarm: Autonomous (AFK)" : "Swarm: In-the-Loop");
+                    } else {
+                      flash(res.error);
+                    }
+                  });
+                }}
+                onReleaseLock={(lockId) => {
+                  void releaseSwarmLock(lockId).then(() => refreshSwarm());
+                }}
+                onPostNote={(projectPath, kind, body) => {
+                  void postSwarmNote(projectPath, "human", kind, body).then((res) => {
+                    if (res.ok) void refreshSwarm();
+                    else flash(res.error);
+                  });
+                }}
+                onVerifyHandoff={(projectPath, command, handoffId) => {
+                  void verifySwarmTask(projectPath, command, handoffId).then((res) => {
+                    if (res.ok) {
+                      flash(res.receipt.ok ? "Verification passed" : `Failed (exit ${res.receipt.exitCode})`);
+                      void refreshSwarm();
+                    } else {
+                      flash(res.error);
+                    }
+                  });
+                }}
+                onFlash={flash}
+              />
+            ) : view === "chat" ? (
               <ChatDetailView
                 theme={theme}
                 activeProjectName={activeProjectName}

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { SyncedAgentSession } from "../../lib/daemon";
+import type { SwarmQuestionInfo, SyncedAgentSession } from "../../lib/daemon";
 import { cn } from "../../lib/format";
 import { ReviewHandoff, type Handoff } from "../Handoff";
 import { Icon } from "../icons";
@@ -9,6 +9,7 @@ export type AttentionItem =
   | { kind: "approval"; key: string; request: LiveQuestion; projectName: string; chatTitle: string; agent: string }
   | { kind: "managed-question"; key: string; thread: ChatThread; projectName: string; chatTitle: string; agent: string }
   | { kind: "external-question"; key: string; session: SyncedAgentSession; projectName: string; chatTitle: string; agent: string }
+  | { kind: "swarm-question"; key: string; question: SwarmQuestionInfo; projectName: string; chatTitle: string; agent: string }
   | { kind: "failure"; key: string; thread: ChatThread; projectName: string; chatTitle: string; agent: string }
   | { kind: "handoff"; key: string; queueKey: string; item: Handoff; parent: ChatThread; projectName: string; chatTitle: string; agent: string };
 
@@ -26,6 +27,8 @@ interface AttentionQueueProps {
   onReplyExternal: (session: SyncedAgentSession, answer: string) => void;
   onCopyFocusExternal: (session: SyncedAgentSession, answer: string) => void;
   onDismissExternal: (session: SyncedAgentSession) => void;
+  onAnswerSwarmQuestion: (id: string, answer: string) => void;
+  onDismissSwarmQuestion: (id: string) => void;
   onChangeQueue: (queueKey: string, item: Handoff | null) => void;
   onLaunchHandoff: (queueKey: string, item: Handoff, parent: ChatThread, prompt: string) => void;
   onOpenThread: (thread: ChatThread) => void;
@@ -60,6 +63,12 @@ const KIND_META: Record<
     colorCls: "text-[#38bdf8]",
     borderCls: "border-l-[#38bdf8]",
   },
+  "swarm-question": {
+    label: "MCP Question · Reply",
+    glyph: "?",
+    colorCls: "text-[#38bdf8]",
+    borderCls: "border-l-[#38bdf8]",
+  },
   handoff: {
     label: "Handoff · Launch",
     glyph: "▶",
@@ -82,6 +91,8 @@ export function AttentionQueue({
   onReplyExternal,
   onCopyFocusExternal,
   onDismissExternal,
+  onAnswerSwarmQuestion,
+  onDismissSwarmQuestion,
   onChangeQueue,
   onLaunchHandoff,
   onOpenThread,
@@ -191,6 +202,14 @@ export function AttentionQueue({
               <button
                 type="button"
                 onClick={() => onDismissExternal(current.session)}
+                className={cn("shrink-0 text-[11px] hover:underline", mutedCls)}
+              >
+                Dismiss
+              </button>
+            ) : current.kind === "swarm-question" ? (
+              <button
+                type="button"
+                onClick={() => onDismissSwarmQuestion(current.question.id)}
                 className={cn("shrink-0 text-[11px] hover:underline", mutedCls)}
               >
                 Dismiss
@@ -313,6 +332,53 @@ export function AttentionQueue({
                   {current.session.resumableCli
                     ? "Send reply ↑"
                     : `Copy & focus ${current.session.source}`}
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {current.kind === "swarm-question" ? (
+            <form
+              className="space-y-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!draft.trim()) return;
+                onAnswerSwarmQuestion(current.question.id, draft.trim());
+              }}
+            >
+              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
+                {current.question.question}
+              </p>
+              {current.question.choices.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {current.question.choices.map((choice) => (
+                    <button
+                      key={choice}
+                      type="button"
+                      onClick={() => onAnswerSwarmQuestion(current.question.id, choice)}
+                      className={cn("rounded border px-2 py-1 text-[11.5px] font-medium", borderCls, hoverBg)}
+                    >
+                      {choice}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <textarea
+                aria-label={`Reply to ${current.question.agent}`}
+                rows={2}
+                placeholder={`Answer ${current.question.agent} in ${current.projectName}…`}
+                value={draft}
+                onChange={(e) => onDraftChange(current.key, e.target.value)}
+                className={cn("w-full rounded border bg-transparent px-2 py-1.5 text-[12px]", borderCls)}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className={cn("text-[11px]", mutedCls)}>
+                  {current.question.fallbackIfAway
+                    ? `AFK fallback: ${current.question.fallbackIfAway}`
+                    : "Structured MCP request"}
+                </span>
+                <button type="submit" className="primary" disabled={!draft.trim()}>
+                  Send reply ↑
                 </button>
               </div>
             </form>

@@ -75,7 +75,7 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(await screen.findByTestId("chat-detail")).toBeVisible();
     expect(await screen.findByText(/Send a message below/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("Projects"));
+    fireEvent.click(screen.getByTestId("view-projects"));
     expect(screen.getByTestId("folder-tree")).toBeVisible();
   });
 
@@ -125,5 +125,36 @@ describe("FormaDeck Edge Command Rail", () => {
 
     fireEvent.click(screen.getByLabelText("Remove source Aider"));
     await waitFor(() => expect(screen.queryByText("Aider")).toBeNull());
+  });
+
+  it("switches across Projects, Swarm (HITL/Autonomous), and Audit views", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+
+    expect(screen.getByTestId("view-projects")).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByTestId("view-swarm"));
+    expect(await screen.findByTestId("swarm-panel")).toBeVisible();
+    expect(screen.getByTestId("swarm-mode-hitl")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId("swarm-mode-autonomous"));
+    await waitFor(() =>
+      expect(screen.getByTestId("swarm-mode-autonomous")).toHaveAttribute("aria-pressed", "true"),
+    );
+
+    fireEvent.click(screen.getByTestId("view-audit"));
+    expect(await screen.findByTestId("runtime-panel")).toBeVisible();
+    expect(await screen.findByText(/Audit Ledger/i)).toBeVisible();
+  });
+
+  it("shows Open-Core Plan & Billing and Remote Escalation controls in Settings", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByLabelText("Rail settings"));
+
+    expect(await screen.findByTestId("billing-section")).toBeVisible();
+    expect(screen.getByText("Upgrade Pro")).toBeVisible();
+    expect(screen.getByText("Upgrade Team")).toBeVisible();
+    expect(screen.getByTestId("escalation-section")).toBeVisible();
+    expect(screen.getByLabelText("Webhook URL")).toBeVisible();
   });
 });

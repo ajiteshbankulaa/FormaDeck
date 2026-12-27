@@ -1,5 +1,6 @@
 import { statusLabel } from "../../lib/control";
 import type {
+  AuditEntryInfo,
   DeploymentsSnapshot,
   DockerContainerInfo,
   ListeningPortInfo,
@@ -15,6 +16,7 @@ interface RuntimePanelProps {
   threads: ChatThread[];
   recentEvents: LiveHookEvent[];
   terminalTasks: LiveTerminalTask[];
+  auditEntries: AuditEntryInfo[];
   deployments: DeploymentsSnapshot | null;
   fallbackPorts: ListeningPortInfo[];
   fallbackContainers: DockerContainerInfo[];
@@ -25,6 +27,7 @@ interface RuntimePanelProps {
   onOpenLocal: (url: string) => void;
   onKillPort: (pid: number, port: number) => void;
   onDockerAction: (name: string, action: "start" | "stop" | "restart") => void;
+  onExportAudit: (format: "json" | "csv") => void;
 }
 
 export function RuntimePanel({
@@ -32,6 +35,7 @@ export function RuntimePanel({
   threads,
   recentEvents,
   terminalTasks,
+  auditEntries,
   deployments,
   fallbackPorts,
   fallbackContainers,
@@ -42,6 +46,7 @@ export function RuntimePanel({
   onOpenLocal,
   onKillPort,
   onDockerAction,
+  onExportAudit,
 }: RuntimePanelProps) {
   const { divideCls, mutedCls, hoverBg } = theme;
   const ports = deployments?.localPorts ?? fallbackPorts;
@@ -239,6 +244,51 @@ export function RuntimePanel({
         {!threads.some((t) => t.updated) && !recentEvents.length ? (
           <p className={cn("text-[12.5px]", mutedCls)}>No activity recorded.</p>
         ) : null}
+      </section>
+
+      <section className="space-y-2 px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className={cn("text-[11px] font-semibold uppercase tracking-wider", mutedCls)}>
+            Audit Ledger ({auditEntries.length})
+          </span>
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() => onExportAudit("json")}
+              className={cn("hover:underline", theme.accentText)}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => onExportAudit("csv")}
+              className={cn("hover:underline", theme.accentText)}
+            >
+              CSV
+            </button>
+          </div>
+        </div>
+        {auditEntries.length === 0 ? (
+          <p className={cn("text-[12px]", mutedCls)}>
+            Hash-chained swarm decisions, locks, and verification receipts appear here.
+          </p>
+        ) : (
+          <ul className={cn("divide-y text-[11.5px]", divideCls)}>
+            {auditEntries.slice(0, 12).map((entry) => (
+              <li key={entry.id} className="space-y-0.5 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-semibold">{entry.action}</span>
+                  <span className={cn("font-mono text-[10.5px]", mutedCls)}>
+                    #{entry.seq} · {entry.hash.slice(0, 8)}
+                  </span>
+                </div>
+                <div className={cn("truncate", mutedCls)}>
+                  {entry.actor}: {entry.summary}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );
