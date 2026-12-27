@@ -1,257 +1,94 @@
-export type ViewId = "marketplace" | "editor" | "companion";
+export type RailTabId = "projects" | "chats" | "tasks" | "deploy";
+export type RailSide = "left" | "right";
+export type RailTrigger = "hover" | "click";
+export type RailHandleStyle = "minimal" | "strip";
+export type RailTheme = "obsidian" | "glass" | "paper";
 
-export type AestheticId = "obsidian" | "paper" | "glass";
-
-export type NavLayout = "sidebar" | "topbar" | "rail";
-
-export type EditorMode = "code" | "visual";
-
-export type CodeFormat = "json" | "toml";
-
-export type PackCategory =
-  | "all"
-  | "featured"
-  | "dark"
-  | "light"
-  | "minimal"
-  | "cozy"
-  | "retro"
-  | "companion"
-  | "games"
-  | "anime"
-  | "film-tv"
-  | "art-style";
-
-export type IconPackId =
-  | "default"
-  | "pixel-8bit"
-  | "cyber-hud"
-  | "magi-tech"
-  | "comic-zine"
-  | "botanical"
-  | "hardware-synth";
-
-export interface StudioSkinConfig {
-  label?: string;
-  appearance?: "dark" | "light";
-  clipStyle?: "none" | "chamfer-sm" | "chamfer-md" | "pixel" | "skew";
-  texture?: "none" | "scanlines" | "halftone" | "hex-grid" | "paper-grain" | "dots" | "topo";
-  shadowStyle?: "soft" | "hard-offset" | "cmyk-offset" | "glow" | "none";
-  easing?: "smooth" | "stepped" | "snappy" | "linear";
-  hoverFx?: "none" | "lift" | "glitch" | "tilt" | "snap";
-  borderWidth?: string;
-  radiusPanel?: string;
-  radiusButton?: string;
-  hazardBars?: boolean;
-  iconPack?: IconPackId;
-  activeIndicator?: "bar" | "heart" | "bracket" | "diamond" | "dot";
-  fontUi?: string;
-  fontMono?: string;
+export interface EdgeRailConfig {
+  side: RailSide;
+  trigger: RailTrigger;
+  handleStyle: RailHandleStyle;
+  width: number;
+  height: number;
+  theme: RailTheme;
 }
 
-export type Density = "compact" | "balanced" | "relaxed";
-
-export type CompanionCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
-
-export type CompanionPreset = "character" | "drawer" | "both" | "off";
-
-export type EdgeDrawerStyle = "minimal" | "glass" | "strip";
-
-export type EdgeExpandMode = "hover" | "click";
-
-export interface EdgeModulesConfig {
-  approvals: boolean;
-  antigravity: boolean;
-  terminals: boolean;
-  agents: boolean;
-  docker: boolean;
-  git: boolean;
-  commandBar: boolean;
-  notifications: boolean;
+export interface RailPreferences {
+  config: EdgeRailConfig;
+  visibleTabs: Record<RailTabId, boolean>;
+  showChatbox: boolean;
+  pinnedProjects: string[];
 }
 
-export type AvatarState =
-  | "idle"
-  | "thinking"
-  | "working"
-  | "success"
-  | "warning"
-  | "error"
-  | "waiting_approval"
-  | "sleeping";
+export const RAIL_PREFS_STORAGE_KEY = "formadeck.railPrefs.v1";
 
-export const AVATAR_STATES: AvatarState[] = [
-  "idle",
-  "thinking",
-  "working",
-  "success",
-  "warning",
-  "error",
-  "waiting_approval",
-  "sleeping",
-];
+export const DEFAULT_RAIL_CONFIG: EdgeRailConfig = {
+  side: "right",
+  trigger: "hover",
+  handleStyle: "minimal",
+  width: 380,
+  height: 640,
+  theme: "obsidian",
+};
 
-export type SourceKey =
-  | "terminals"
-  | "ides"
-  | "claude_code"
-  | "codex"
-  | "gemini"
-  | "opencode";
+export const DEFAULT_RAIL_PREFS: RailPreferences = {
+  config: DEFAULT_RAIL_CONFIG,
+  visibleTabs: {
+    projects: true,
+    chats: true,
+    tasks: true,
+    deploy: true,
+  },
+  showChatbox: true,
+  pinnedProjects: [],
+};
 
-export interface ThemeTokens {
-  bg: string;
-  surface: string;
-  accent: string;
-  secondary: string;
-  text: string;
-  muted: string;
+export function loadRailPreferences(): RailPreferences {
+  if (typeof window === "undefined") return DEFAULT_RAIL_PREFS;
+  try {
+    const raw = window.localStorage.getItem(RAIL_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_RAIL_PREFS;
+    const parsed = JSON.parse(raw) as Partial<RailPreferences>;
+    const cfg = parsed.config ?? ({} as Partial<EdgeRailConfig>);
+    const tabs = parsed.visibleTabs ?? ({} as Partial<Record<RailTabId, boolean>>);
+    return {
+      config: {
+        side: cfg.side === "left" ? "left" : "right",
+        trigger: cfg.trigger === "click" ? "click" : "hover",
+        handleStyle: cfg.handleStyle === "strip" ? "strip" : "minimal",
+        width:
+          typeof cfg.width === "number" && Number.isFinite(cfg.width)
+            ? Math.max(320, Math.min(520, Math.round(cfg.width)))
+            : DEFAULT_RAIL_CONFIG.width,
+        height:
+          typeof cfg.height === "number" && Number.isFinite(cfg.height)
+            ? Math.max(460, Math.min(860, Math.round(cfg.height)))
+            : DEFAULT_RAIL_CONFIG.height,
+        theme: cfg.theme === "glass" || cfg.theme === "paper" ? cfg.theme : "obsidian",
+      },
+      visibleTabs: {
+        projects: tabs.projects !== false,
+        chats: tabs.chats !== false,
+        tasks: tabs.tasks !== false,
+        deploy: tabs.deploy !== false,
+      },
+      showChatbox: parsed.showChatbox !== false,
+      pinnedProjects: Array.isArray(parsed.pinnedProjects)
+        ? parsed.pinnedProjects.filter((p): p is string => typeof p === "string")
+        : [],
+    };
+  } catch {
+    return DEFAULT_RAIL_PREFS;
+  }
 }
 
-export interface ThemeTypography {
-  fontFamily: string;
-  fontSize: number;
-  lineHeight: number;
-}
-
-export interface ThemeErgonomics {
-  density: Density;
-  tabWidth: number;
-  terminalPadding: number;
-}
-
-export interface ThemeEffects {
-  scanlines: boolean;
-  glow: boolean;
-  wallpaperTint: boolean;
-  blur: boolean;
-  intensity: number;
-}
-
-export interface ThemePack {
-  id: string;
-  name: string;
-  author: string;
-  tagline: string;
-  categories: Exclude<PackCategory, "all">[];
-  tokens: ThemeTokens;
-  typography: ThemeTypography;
-  ergonomics: ThemeErgonomics;
-  effects: ThemeEffects;
-  avatarId?: string;
-  wallpaperName?: string;
-  shaderName?: string;
-  skin?: StudioSkinConfig;
-}
-
-export interface SyncedTool {
-  id: string;
-  name: string;
-  kind: "terminal" | "editor" | "agent" | "cli" | "os";
-  configPath: string;
-  capabilities?: string;
-  statusDetail?: string;
-  detected: boolean;
-  enabled: boolean;
-  appliedPackId: string | null;
-}
-
-export interface ElectronAppInfo {
-  id: string;
-  name: string;
-  port: number;
-  installed: boolean;
-  exePath: string;
-  cdpConnected: boolean;
-  cdpSupported?: boolean;
-  note?: string;
-}
-
-export interface ExtendedTool {
-  id: string;
-  name: string;
-  kind: string;
-  installed: boolean;
-  running: boolean;
-  detail: string;
-}
-
-export interface ToolDiff {
-  toolId: string;
-  toolName: string;
-  path: string;
-  before: string[];
-  after: string[];
-  rawPreview?: string;
-}
-
-export interface AvatarOption {
-  id: string;
-  name: string;
-  kind: string;
-  accent: string;
-  secondary: string;
-  style: "bot" | "orb" | "fox" | "crystal" | "custom";
-  imported?: boolean;
-  previewDataUrl?: string;
-}
-
-export interface CompanionBehavior {
-  id: string;
-  enabled: boolean;
-  source: SourceKey;
-  trigger: string;
-  targetState: AvatarState;
-  bubbleText: string;
-  chime: boolean;
-  notifyDrawer: boolean;
-}
-
-export interface CompanionNotification {
-  id: string;
-  source: string;
-  message: string;
-  tone: "ok" | "info" | "warn" | "danger";
-  time: string;
-}
-
-export interface Escalation {
-  id: string;
-  agent: string;
-  question: string;
-  detail: string;
-  createdAt: string;
-  source: "local" | "daemon";
-}
-
-export interface CompanionConfig {
-  characterEnabled: boolean;
-  edgeDrawerEnabled: boolean;
-  avatarId: string;
-  state: AvatarState;
-  statusText: string;
-  corner: CompanionCorner;
-  size: number;
-  opacity: number;
-  clickThrough: boolean;
-  sources: Record<SourceKey, boolean>;
-  behaviors: CompanionBehavior[];
-  edgeStyle: EdgeDrawerStyle;
-  edgeWidth: number;
-  edgeExpandMode: EdgeExpandMode;
-  edgeModules: EdgeModulesConfig;
-}
-
-export interface ToastMessage {
-  id: string;
-  tone: "ok" | "warn" | "danger" | "info";
-  text: string;
-}
-
-export interface DaemonHealth {
-  status?: string;
-  schema_version?: string;
-  version?: string;
+export function saveRailPreferences(prefs: RailPreferences): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(RAIL_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export interface DaemonSnapshot {
@@ -259,103 +96,16 @@ export interface DaemonSnapshot {
   baseUrl: string;
   checkedAt: string;
   error?: string;
-  health?: DaemonHealth;
+  health?: {
+    service?: string;
+    status?: string;
+    schema_version?: string;
+  };
   pending?: unknown[];
   policy?: unknown;
-  audit?: Record<string, unknown>;
+  audit?: {
+    latest_hash?: string;
+    verified?: boolean;
+  };
   visualSignal?: unknown;
 }
-
-export interface AppliedHistoryEntry {
-  packId: string;
-  packName: string;
-  previousPackId: string | null;
-  appliedAt: string;
-  toolIds: string[];
-  txId?: string | null;
-}
-
-export interface StudioState {
-  view: ViewId;
-  aesthetic: AestheticId;
-  linkStudioSkin: boolean;
-  previewSkinPackId: string | null;
-  navLayout: NavLayout;
-  settingsOpen: boolean;
-  diffOpen: boolean;
-  diffPackId: string | null;
-  packs: ThemePack[];
-  selectedPackId: string;
-  activePackId: string;
-  draftPack: ThemePack;
-  editorMode: EditorMode;
-  codeFormat: CodeFormat;
-  tools: SyncedTool[];
-  extendedTools: ExtendedTool[];
-  electronApps: ElectronAppInfo[];
-  liveRunningApps: string[];
-  nativeHydrated: boolean;
-  history: AppliedHistoryEntry[];
-  avatars: AvatarOption[];
-  companion: CompanionConfig;
-  notifications: CompanionNotification[];
-  escalations: Escalation[];
-  drawerPinned: boolean;
-  search: string;
-  category: PackCategory;
-  daemon: DaemonSnapshot;
-  toasts: ToastMessage[];
-}
-
-export type StudioAction =
-  | { type: "setView"; view: ViewId }
-  | { type: "setAesthetic"; aesthetic: AestheticId }
-  | { type: "setLinkStudioSkin"; enabled: boolean }
-  | { type: "setPreviewSkin"; packId: string | null }
-  | { type: "setNavLayout"; navLayout: NavLayout }
-  | { type: "setSettingsOpen"; open: boolean }
-  | { type: "setDiffOpen"; open: boolean; packId?: string | null }
-  | { type: "setSearch"; search: string }
-  | { type: "setCategory"; category: PackCategory }
-  | { type: "selectPack"; packId: string }
-  | { type: "openInEditor"; packId: string }
-  | { type: "setEditorMode"; mode: EditorMode }
-  | { type: "setCodeFormat"; format: CodeFormat }
-  | { type: "updateDraft"; draft: ThemePack }
-  | { type: "updateDraftToken"; key: keyof ThemeTokens; value: string }
-  | { type: "updateDraftTypography"; patch: Partial<ThemeTypography> }
-  | { type: "updateDraftErgonomics"; patch: Partial<ThemeErgonomics> }
-  | { type: "updateDraftEffects"; patch: Partial<ThemeEffects> }
-  | { type: "attachDraftAsset"; kind: "wallpaper" | "shader" | "avatar"; name: string }
-  | { type: "resetDraft" }
-  | { type: "saveDraftAsPack"; name: string }
-  | { type: "toggleTool"; toolId: string }
-  | { type: "resetTool"; toolId: string }
-  | {
-      type: "hydrateEnvironment";
-      tools: SyncedTool[];
-      extendedTools: ExtendedTool[];
-      electronApps?: ElectronAppInfo[];
-      activePackId: string | null;
-      recentTxIds: string[];
-      bundledPacks?: ThemePack[];
-    }
-  | { type: "setLiveRunningApps"; apps: string[] }
-  | { type: "applyPack"; packId?: string; useDraft?: boolean; txId?: string | null }
-  | { type: "undoApply" }
-  | { type: "setCompanionPreset"; preset: CompanionPreset }
-  | { type: "patchCompanion"; patch: Partial<CompanionConfig> }
-  | { type: "toggleCompanionSource"; source: SourceKey }
-  | { type: "selectAvatar"; avatarId: string }
-  | { type: "importAvatar"; avatar: AvatarOption }
-  | { type: "addBehavior"; behavior: CompanionBehavior }
-  | { type: "updateBehavior"; id: string; patch: Partial<CompanionBehavior> }
-  | { type: "deleteBehavior"; id: string }
-  | { type: "testBehavior"; id: string }
-  | { type: "setDrawerPinned"; pinned: boolean }
-  | { type: "resolveEscalation"; id: string; approved: boolean; note?: string }
-  | { type: "dismissNotification"; id: string }
-  | { type: "clearNotifications" }
-  | { type: "setDaemonSnapshot"; snapshot: DaemonSnapshot }
-  | { type: "pushToast"; tone: ToastMessage["tone"]; text: string }
-  | { type: "dismissToast"; id: string };

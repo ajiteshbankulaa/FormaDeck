@@ -1,0 +1,1531 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  commitGitAll,
+  createGitWorktree,
+  fetchDaemonSnapshot,
+  fetchDeploymentsStatus,
+  fetchGitDetails,
+  fetchGitFileDiff,
+  fetchLiveActivity,
+  fetchProjects,
+  fetchSessionTranscript,
+  focusAppWindow,
+  killProcessNative,
+  openExternalUrlNative,
+  openLocalUrlNative,
+  openPopoutWindow,
+  quitAppNative,
+  removeGitWorktree,
+  resolveEscalationViaDaemon,
+  runDockerAction,
+  runQuickCommand,
+  setPopoutAlwaysOnTop,
+  updateRailConfig,
+  type DeploymentsSnapshot,
+  type GitDetailsSnapshot,
+  type LiveActivitySnapshot,
+  type LiveAgentSession,
+  type ProjectInfo,
+  type QuickCommandTarget,
+  type SessionTranscriptEntry,
+} from "../lib/daemon";
+import { cn } from "../lib/format";
+import type {
+  EdgeRailConfig,
+  RailHandleStyle,
+  RailPreferences,
+  RailSide,
+  RailTabId,
+  RailTheme,
+  RailTrigger,
+} from "../lib/types";
+import { Icon, type IconName } from "./icons";
+
+interface LiveQuestion {
+  id: string;
+  agent: string;
+  question: string;
+  detail: string;
+  source: "embedded" | "daemon";
+}
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  target: QuickCommandTarget;
+  text: string;
+  ok?: boolean;
+  exitCode?: number;
+  durationMs?: number;
+  timestamp: string;
+}
+
+interface ChatThread {
+  id: string;
+  title: string;
+  target: QuickCommandTarget;
+  messages: ChatMessage[];
+}
+
+const CHAT_STORAGE_KEY = "formadeck.railChat.v1";
+
+const DEFAULT_THREAD = (): ChatThread => ({
+  id: `t-${Date.now()}`,
+  title: "General",
+  target: "codex",
+  messages: [],
+});
+
+function loadChatThreads(): ChatThread[] {
+  if (typeof window === "undefined") return [DEFAULT_THREAD()];
+  try {
+    const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return [DEFAULT_THREAD()];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.filter(
+        (t): t is ChatThread =>
+          Boolean(t && typeof t === "object" && "id" in t && "messages" in t && Array.isArray((t as ChatThread).messages)),
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [DEFAULT_THREAD()];
+}
+
+function saveChatThreads(threads: ChatThread[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(threads.slice(0, 12)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatAge(secs: number): string {
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h`;
+}
+
+function shortClock(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+function folderName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function mapPendingList(raw: unknown[] | undefined, source: "embedded" | "daemon"): LiveQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item, idx) => {
+      if (!item || typeof item !== "object") return null;
+      const obj = item as Record<string, unknown>;
+      const req = (obj.request && typeof obj.request === "object"
+        ? (obj.request as Record<string, unknown>)
+        : obj) as Record<string, unknown>;
+      const meta = (req.metadata && typeof req.metadata === "object"
+        ? (req.metadata as Record<string, unknown>)
+        : {}) as Record<string, unknown>;
+      const id =
+        typeof req.request_id === "string"
+          ? req.request_id
+          : typeof req.id === "string"
+            ? req.id
+            : `esc-${source}-${idx}`;
+      return {
+        id,
+        agent:
+          typeof meta.agent_id === "string"
+            ? meta.agent_id
+            : typeof req.source === "string"
+              ? req.source
+              : "Agent",
+        question:
+          typeof req.summary === "string"
+            ? req.summary
+            : typeof req.reason === "string"
+              ? req.reason
+              : "Approval requested",
+        detail: typeof req.action === "string" ? req.action : "Pending action",
+        source,
+      };
+    })
+    .filter((x): x is LiveQuestion => x !== null);
+}
+
+const TAB_META: Array<{ id: RailTabId; label: string; icon: IconName }> = [
+  { id: "projects", label: "Projects", icon: "folder" },
+  { id: "chats", label: "Chats", icon: "chat" },
+  { id: "tasks", label: "Tasks", icon: "terminal" },
+  { id: "deploy", label: "Deploy", icon: "cloud" },
+];
+
+const TARGET_OPTIONS: QuickCommandTarget[] = ["codex", "claude", "gemini", "opencode", "shell"];
+
+export interface CommandRailProps {
+  mode: "rail" | "popout";
+  prefs: RailPreferences;
+  onPrefsChange: (next: RailPreferences) => void;
+  initialTab?: RailTabId;
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  onClose?: () => void;
+  className?: string;
+}
+
+export function CommandRail({
+  mode,
+  prefs,
+  onPrefsChange,
+  initialTab = "projects",
+  pinned = false,
+  onTogglePin,
+  onClose,
+  className,
+}: CommandRailProps) {
+  const { config, visibleTabs, showChatbox } = prefs;
+  const enabledTabs = useMemo(() => TAB_META.filter((t) => visibleTabs[t.id]), [visibleTabs]);
+
+  const [activeTab, setActiveTab] = useState<RailTabId>(initialTab);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [popoutOnTop, setPopoutOnTop] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Live data
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [activeRepoRoot, setActiveRepoRoot] = useState<string | null>(null);
+  const [activity, setActivity] = useState<LiveActivitySnapshot | null>(null);
+  const [questions, setQuestions] = useState<LiveQuestion[]>([]);
+  const [replyNotes, setReplyNotes] = useState<Record<string, string>>({});
+
+  // Projects / Git details
+  const [gitDetails, setGitDetails] = useState<GitDetailsSnapshot | null>(null);
+  const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
+  const [fileDiffText, setFileDiffText] = useState<string>("");
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [showWtForm, setShowWtForm] = useState(false);
+  const [newWtBranch, setNewWtBranch] = useState("");
+  const [commitMsg, setCommitMsg] = useState("");
+
+  // Deploy / Cloud
+  const [deployments, setDeployments] = useState<DeploymentsSnapshot | null>(null);
+
+  // Chats (live sessions + local threads)
+  const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null);
+  const [selectedSession, setSelectedSession] = useState<LiveAgentSession | null>(null);
+  const [transcript, setTranscript] = useState<SessionTranscriptEntry[]>([]);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [threads, setThreads] = useState<ChatThread[]>(() => loadChatThreads());
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => loadChatThreads()[0]?.id ?? "");
+  const [chatInput, setChatInput] = useState("");
+  const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
+  const [chatSending, setChatSending] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Tasks launcher
+  const [showSpawn, setShowSpawn] = useState(false);
+  const [spawnTarget, setSpawnTarget] = useState<QuickCommandTarget>("codex");
+  const [spawnBranch, setSpawnBranch] = useState("");
+  const [spawnPrompt, setSpawnPrompt] = useState("");
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  // Ensure activeTab stays valid when a tab is hidden in Settings.
+  useEffect(() => {
+    if (!visibleTabs[activeTab] && enabledTabs.length > 0) {
+      setActiveTab(enabledTabs[0]!.id);
+    }
+  }, [activeTab, enabledTabs, visibleTabs]);
+
+  useEffect(() => {
+    saveChatThreads(threads);
+  }, [threads]);
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === activeThreadId) ?? threads[0],
+    [threads, activeThreadId],
+  );
+
+  useEffect(() => {
+    if (activeTab === "chats" && !selectedSessionKey) {
+      chatEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
+    }
+  }, [activeTab, activeThread?.messages.length, selectedSessionKey]);
+
+  const flash = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+  }, []);
+
+  const refreshLive = useCallback(async () => {
+    const live = await fetchLiveActivity();
+    let merged: LiveQuestion[] = [];
+    if (live) {
+      setActivity(live);
+      merged = mapPendingList(live.pendingEscalations, "embedded");
+      setActiveRepoRoot((cur) => cur ?? live.git?.root ?? null);
+    }
+    const snap = await fetchDaemonSnapshot();
+    if (snap.connected && Array.isArray(snap.pending)) {
+      const seen = new Set(merged.map((q) => q.id));
+      for (const q of mapPendingList(snap.pending, "daemon")) {
+        if (!seen.has(q.id)) merged.push(q);
+      }
+    }
+    setQuestions(merged);
+  }, []);
+
+  const refreshProjects = useCallback(async () => {
+    const list = await fetchProjects();
+    setProjects(list);
+    if (list.length > 0) {
+      setActiveRepoRoot((cur) => cur ?? list[0]!.path);
+    }
+  }, []);
+
+  const refreshGit = useCallback(async (repoRoot?: string | null) => {
+    const res = await fetchGitDetails(repoRoot ?? activeRepoRoot);
+    if (res.ok) {
+      setGitDetails(res.data);
+    }
+  }, [activeRepoRoot]);
+
+  const refreshDeployments = useCallback(async (repoRoot?: string | null) => {
+    const snap = await fetchDeploymentsStatus(repoRoot ?? activeRepoRoot);
+    if (snap) setDeployments(snap);
+  }, [activeRepoRoot]);
+
+  useEffect(() => {
+    void refreshLive();
+    void refreshProjects();
+    const timer = window.setInterval(() => void refreshLive(), 4500);
+    return () => window.clearInterval(timer);
+  }, [refreshLive, refreshProjects]);
+
+  useEffect(() => {
+    if (activeTab === "projects") {
+      void refreshProjects();
+      void refreshGit(activeRepoRoot);
+    } else if (activeTab === "deploy") {
+      void refreshDeployments(activeRepoRoot);
+    }
+  }, [activeTab, activeRepoRoot, refreshProjects, refreshGit, refreshDeployments]);
+
+  const isLight = config.theme === "paper";
+  const isGlass = config.theme === "glass";
+  const shellCls = isLight
+    ? "bg-[#f6f4ef]/97 text-[#1e211d] border-[#dad4c8]"
+    : isGlass
+      ? "bg-[#0d1220]/84 text-[#e9effa] border-white/15 backdrop-blur-2xl"
+      : "bg-[#0c0f15]/97 text-[#e6edf3] border-white/[0.08]";
+  const borderCls = isLight ? "border-[#e0dbd0]" : "border-white/[0.065]";
+  const divideCls = isLight ? "divide-[#e0dbd0]" : "divide-white/[0.065]";
+  const mutedCls = isLight ? "text-[#656b61]" : "text-[#7d889c]";
+  const subtleBg = isLight ? "bg-black/[0.035]" : "bg-white/[0.03]";
+  const hoverBg = isLight ? "hover:bg-black/[0.05]" : "hover:bg-white/[0.05]";
+  const accentText = isLight ? "text-[#4e7c59]" : isGlass ? "text-[#7dd3fc]" : "text-[#8ea0ff]";
+  const accentLine = isLight ? "bg-[#4e7c59]" : isGlass ? "bg-[#7dd3fc]" : "bg-[#7c8cff]";
+
+  const patchConfig = (patch: Partial<EdgeRailConfig>) => {
+    const nextConfig: EdgeRailConfig = { ...config, ...patch };
+    const nextPrefs: RailPreferences = { ...prefs, config: nextConfig };
+    onPrefsChange(nextPrefs);
+    void updateRailConfig(nextConfig);
+  };
+
+  const toggleTabVisibility = (id: RailTabId) => {
+    const currentlyOn = visibleTabs[id];
+    const onCount = Object.values(visibleTabs).filter(Boolean).length;
+    if (currentlyOn && onCount <= 1) {
+      flash("Keep at least one tab visible");
+      return;
+    }
+    onPrefsChange({
+      ...prefs,
+      visibleTabs: { ...visibleTabs, [id]: !currentlyOn },
+    });
+  };
+
+  const handleOpenSession = async (session: LiveAgentSession) => {
+    const key = `${session.source}:${session.sessionId}`;
+    setSelectedSessionKey(key);
+    setSelectedSession(session);
+    setTranscriptLoading(true);
+    setTranscript([]);
+    const res = await fetchSessionTranscript(session.source, session.sessionId);
+    setTranscriptLoading(false);
+    if (res.ok) {
+      setTranscript(res.entries);
+    } else {
+      setTranscript([{ role: "info", text: res.error, time: shortClock() }]);
+    }
+  };
+
+  const handleNewThread = () => {
+    const id = `t-${Date.now()}`;
+    const thread: ChatThread = {
+      id,
+      title: `Chat ${threads.length + 1}`,
+      target: chatTarget,
+      messages: [],
+    };
+    setThreads((prev) => [thread, ...prev]);
+    setActiveThreadId(id);
+    setSelectedSessionKey(null);
+    setSelectedSession(null);
+  };
+
+  const dispatchMessage = async (rawText: string, target: QuickCommandTarget, cwd?: string) => {
+    const text = rawText.trim();
+    if (!text) return;
+    let threadId = activeThread?.id;
+    if (!threadId) {
+      const created = DEFAULT_THREAD();
+      setThreads([created]);
+      setActiveThreadId(created.id);
+      threadId = created.id;
+    }
+    const userMsg: ChatMessage = {
+      id: `m-u-${Date.now()}`,
+      role: "user",
+      target,
+      text,
+      timestamp: shortClock(),
+    };
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, target, messages: [...t.messages, userMsg] } : t)),
+    );
+    setSelectedSessionKey(null);
+    setSelectedSession(null);
+    if (visibleTabs.chats) setActiveTab("chats");
+    setChatSending(true);
+    const res = await runQuickCommand(text, target, cwd ?? activeRepoRoot ?? undefined);
+    setChatSending(false);
+    const reply: ChatMessage = res.ok
+      ? {
+          id: `m-a-${Date.now()}`,
+          role: "assistant",
+          target,
+          text: res.result.stdout || res.result.stderr || "(no output)",
+          ok: res.result.ok,
+          exitCode: res.result.exitCode,
+          durationMs: res.result.durationMs,
+          timestamp: shortClock(),
+        }
+      : {
+          id: `m-a-${Date.now()}`,
+          role: "assistant",
+          target,
+          text: res.error,
+          ok: false,
+          timestamp: shortClock(),
+        };
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, messages: [...t.messages, reply] } : t)),
+    );
+  };
+
+  const handleChatSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim() || chatSending) return;
+    const msg = chatInput;
+    setChatInput("");
+    await dispatchMessage(msg, chatTarget);
+  };
+
+  const handleResolve = async (id: string, approved: boolean) => {
+    setBusyKey(id);
+    const note = replyNotes[id]?.trim() || undefined;
+    const res = await resolveEscalationViaDaemon(id, approved, note);
+    setBusyKey(null);
+    if (res.ok) {
+      setQuestions((prev) => prev.filter((q) => q.id !== id));
+      flash(approved ? "Approved" : "Denied");
+    } else {
+      flash(res.error ?? "Failed resolving request");
+    }
+  };
+
+  const handleViewDiff = async (filePath: string) => {
+    if (selectedDiffFile === filePath) {
+      setSelectedDiffFile(null);
+      return;
+    }
+    setSelectedDiffFile(filePath);
+    setDiffLoading(true);
+    setFileDiffText("");
+    const res = await fetchGitFileDiff(activeRepoRoot, filePath);
+    setDiffLoading(false);
+    setFileDiffText(res.ok ? res.diff : res.error);
+  };
+
+  const handleCreateWorktree = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newWtBranch.trim()) return;
+    setBusyKey("wt-new");
+    const res = await createGitWorktree(activeRepoRoot, newWtBranch.trim());
+    setBusyKey(null);
+    if (res.ok) {
+      setNewWtBranch("");
+      setShowWtForm(false);
+      setActiveRepoRoot(res.worktree.path);
+      flash(`Created ${res.worktree.branch}`);
+      void refreshGit(res.worktree.path);
+    } else {
+      flash(res.error);
+    }
+  };
+
+  const handleCommit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!commitMsg.trim()) return;
+    setBusyKey("commit");
+    const res = await commitGitAll(activeRepoRoot, commitMsg.trim());
+    setBusyKey(null);
+    if (res.ok) {
+      setCommitMsg("");
+      flash(res.summary);
+      void refreshGit(activeRepoRoot);
+      void refreshProjects();
+    } else {
+      flash(res.error);
+    }
+  };
+
+  const handleSpawnTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!spawnPrompt.trim()) return;
+    let cwd = activeRepoRoot ?? undefined;
+    if (spawnBranch.trim()) {
+      setBusyKey("spawn");
+      const wt = await createGitWorktree(activeRepoRoot, spawnBranch.trim());
+      setBusyKey(null);
+      if (!wt.ok) {
+        flash(wt.error);
+        return;
+      }
+      cwd = wt.worktree.path;
+      setActiveRepoRoot(cwd);
+      setSpawnBranch("");
+    }
+    const prompt = spawnPrompt;
+    setSpawnPrompt("");
+    setShowSpawn(false);
+    await dispatchMessage(prompt, spawnTarget, cwd);
+  };
+
+  const activeProjectName = activeRepoRoot
+    ? folderName(activeRepoRoot)
+    : gitDetails?.root
+      ? folderName(gitDetails.root)
+      : "No project";
+  const activeBranch = gitDetails?.branch || activity?.git?.branch || "";
+  const roundedEdge =
+    mode === "popout"
+      ? "rounded-xl border"
+      : config.side === "left"
+        ? "rounded-r-xl border border-l-0"
+        : "rounded-l-xl border border-r-0";
+
+  return (
+    <aside
+      data-testid="command-rail"
+      className={cn(
+        "flex h-full flex-col overflow-hidden text-[12px] shadow-2xl select-text",
+        shellCls,
+        roundedEdge,
+        className,
+      )}
+      style={{ width: mode === "rail" ? config.width : "100%" }}
+    >
+      {/* Header — 1 clean row */}
+      <header
+        data-tauri-drag-region={mode === "popout" ? true : undefined}
+        className={cn("flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2", borderCls)}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setSettingsOpen(false);
+            if (visibleTabs.projects) setActiveTab("projects");
+          }}
+          className="flex min-w-0 items-center gap-1.5 text-left"
+          title={activeRepoRoot ?? "Projects"}
+        >
+          <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", questions.length > 0 ? "bg-[#f5b955] animate-pulse" : "bg-[#4ade80]")} />
+          <span className="truncate font-semibold tracking-tight">{activeProjectName}</span>
+          {activeBranch ? (
+            <span className={cn("truncate font-mono text-[10px]", mutedCls)}>
+              {activeBranch}
+            </span>
+          ) : null}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {mode === "rail" && onTogglePin ? (
+            <button
+              type="button"
+              aria-label={pinned ? "Unpin rail" : "Pin rail open"}
+              title={pinned ? "Unpin rail" : "Pin open"}
+              onClick={onTogglePin}
+              className={cn("rounded p-1 transition-colors", hoverBg, pinned ? accentText : mutedCls)}
+            >
+              <Icon name="pin" className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+          {mode === "rail" ? (
+            <button
+              type="button"
+              aria-label="Pop out window"
+              title="Pop out"
+              onClick={() => void openPopoutWindow(activeTab)}
+              className={cn("rounded p-1 transition-colors", hoverBg, mutedCls)}
+            >
+              <Icon name="externalLink" className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={popoutOnTop ? "Disable always on top" : "Pin window on top"}
+              title={popoutOnTop ? "Always on top: on" : "Always on top: off"}
+              onClick={() => {
+                const next = !popoutOnTop;
+                setPopoutOnTop(next);
+                void setPopoutAlwaysOnTop(next);
+              }}
+              className={cn("rounded p-1 transition-colors", hoverBg, popoutOnTop ? accentText : mutedCls)}
+            >
+              <Icon name="pin" className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Rail settings"
+            aria-pressed={settingsOpen}
+            title="Settings"
+            onClick={() => setSettingsOpen((o) => !o)}
+            className={cn("rounded p-1 transition-colors", hoverBg, settingsOpen ? accentText : mutedCls)}
+          >
+            <Icon name="settings" className="h-3.5 w-3.5" />
+          </button>
+          {onClose ? (
+            <button
+              type="button"
+              aria-label="Collapse rail"
+              onClick={onClose}
+              className={cn("rounded p-1 transition-colors", hoverBg, mutedCls)}
+            >
+              <Icon name="x" className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* Toast feedback strip */}
+      {toast ? (
+        <div className={cn("shrink-0 border-b px-3 py-1 font-mono text-[10px]", borderCls, subtleBg, accentText)}>
+          {toast}
+        </div>
+      ) : null}
+
+      {/* Main body: either inline Settings or Tabbed Workspace */}
+      {settingsOpen ? (
+        <div className="flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold tracking-tight">Settings</span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className={cn("text-[10.5px] underline-offset-2 hover:underline", mutedCls)}
+            >
+              Back
+            </button>
+          </div>
+
+          <section className="space-y-1.5">
+            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+              Trigger Style
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(["hover", "click"] as RailTrigger[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={config.trigger === t}
+                  data-testid={`trigger-${t}`}
+                  onClick={() => patchConfig({ trigger: t })}
+                  className={cn(
+                    "rounded-md border px-2.5 py-1.5 text-left transition-colors",
+                    config.trigger === t ? cn("border-current", accentText, subtleBg) : cn(borderCls, hoverBg),
+                  )}
+                >
+                  {t === "hover" ? "Hover on edge" : "Click to open"}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-1.5">
+            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+              Screen Edge
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(["left", "right"] as RailSide[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  aria-pressed={config.side === s}
+                  data-testid={`side-${s}`}
+                  onClick={() => patchConfig({ side: s })}
+                  className={cn(
+                    "rounded-md border px-2.5 py-1.5 text-left capitalize transition-colors",
+                    config.side === s ? cn("border-current", accentText, subtleBg) : cn(borderCls, hoverBg),
+                  )}
+                >
+                  {s} edge
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-1.5">
+            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+              Handle Style
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(["minimal", "strip"] as RailHandleStyle[]).map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  aria-pressed={config.handleStyle === h}
+                  onClick={() => patchConfig({ handleStyle: h })}
+                  className={cn(
+                    "rounded-md border px-2.5 py-1.5 text-left transition-colors",
+                    config.handleStyle === h ? cn("border-current", accentText, subtleBg) : cn(borderCls, hoverBg),
+                  )}
+                >
+                  {h === "minimal" ? "Minimal line" : "Icon strip"}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-1.5">
+            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+              Appearance
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(["obsidian", "glass", "paper"] as RailTheme[]).map((th) => (
+                <button
+                  key={th}
+                  type="button"
+                  aria-pressed={config.theme === th}
+                  onClick={() => patchConfig({ theme: th })}
+                  className={cn(
+                    "rounded-md border px-2 py-1.5 capitalize transition-colors",
+                    config.theme === th ? cn("border-current", accentText, subtleBg) : cn(borderCls, hoverBg),
+                  )}
+                >
+                  {th}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-1.5">
+            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+              Visible Tabs &amp; Modules
+            </div>
+            <div className={cn("divide-y rounded-md border", borderCls, divideCls)}>
+              {TAB_META.map((tab) => (
+                <label
+                  key={tab.id}
+                  className="flex cursor-pointer items-center justify-between px-2.5 py-1.5"
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon name={tab.icon} className={cn("h-3 w-3", mutedCls)} />
+                    <span>{tab.label}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={visibleTabs[tab.id]}
+                    data-testid={`toggle-tab-${tab.id}`}
+                    onChange={() => toggleTabVisibility(tab.id)}
+                  />
+                </label>
+              ))}
+              <label className="flex cursor-pointer items-center justify-between px-2.5 py-1.5">
+                <span className="flex items-center gap-2">
+                  <Icon name="send" className={cn("h-3 w-3", mutedCls)} />
+                  <span>Bottom Chatbox</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showChatbox}
+                  onChange={() => onPrefsChange({ ...prefs, showChatbox: !showChatbox })}
+                />
+              </label>
+            </div>
+          </section>
+
+          <section className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px]">
+              <span className={mutedCls}>Width</span>
+              <span className="font-mono">{config.width}px</span>
+            </div>
+            <input
+              type="range"
+              min={320}
+              max={480}
+              step={10}
+              value={config.width}
+              onChange={(e) => patchConfig({ width: Number(e.target.value) })}
+              className="h-1.5 w-full cursor-pointer"
+            />
+          </section>
+
+          <div className={cn("border-t pt-3", borderCls)}>
+            <button
+              type="button"
+              onClick={() => void quitAppNative()}
+              className={cn(
+                "flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] text-[#ff6b6b] transition-colors",
+                borderCls,
+                hoverBg,
+              )}
+            >
+              <Icon name="power" className="h-3 w-3" />
+              <span>Quit FormaDeck</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Minimalist underline tab bar */}
+          <nav
+            role="tablist"
+            aria-label="Command rail sections"
+            className={cn("flex shrink-0 items-center border-b px-2", borderCls)}
+          >
+            {enabledTabs.map((tab) => {
+              const selected = activeTab === tab.id;
+              const badgeCount =
+                tab.id === "tasks"
+                  ? questions.length
+                  : tab.id === "projects"
+                    ? (gitDetails?.files.length ?? 0)
+                    : 0;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-testid={`rail-tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    "relative flex flex-1 items-center justify-center gap-1 px-1.5 py-2 text-[11px] font-medium transition-colors",
+                    selected ? "" : mutedCls,
+                    hoverBg,
+                  )}
+                >
+                  <Icon name={tab.icon} className="h-3 w-3" />
+                  <span>{tab.label}</span>
+                  {badgeCount > 0 ? (
+                    <span className={cn("font-mono text-[9.5px]", tab.id === "tasks" && questions.length > 0 ? "text-[#f5b955]" : mutedCls)}>
+                      {badgeCount}
+                    </span>
+                  ) : null}
+                  {selected ? (
+                    <span className={cn("absolute bottom-0 left-2 right-2 h-[1.5px] rounded-full", accentLine)} />
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Active tab content */}
+          <div className="flex-1 overflow-y-auto">
+            {activeTab === "projects" ? (
+              <div className={cn("divide-y", divideCls)}>
+                {/* Projects list */}
+                <section>
+                  <div className="flex items-center justify-between px-3 py-1.5">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Projects
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Refresh projects"
+                      onClick={() => {
+                        void refreshProjects();
+                        void refreshGit(activeRepoRoot);
+                      }}
+                      className={cn("rounded p-0.5", hoverBg, mutedCls)}
+                    >
+                      <Icon name="refresh" className="h-3 w-3" />
+                    </button>
+                  </div>
+                  {projects.length === 0 ? (
+                    <p className={cn("px-3 pb-2.5 text-[11px]", mutedCls)}>
+                      No local git repositories discovered yet.
+                    </p>
+                  ) : (
+                    <ul className={cn("divide-y", divideCls)}>
+                      {projects.map((p) => {
+                        const active =
+                          activeRepoRoot?.toLowerCase().replace(/\\/g, "/") ===
+                          p.path.toLowerCase().replace(/\\/g, "/");
+                        return (
+                          <li key={p.path}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveRepoRoot(p.path);
+                                setSelectedDiffFile(null);
+                              }}
+                              className={cn(
+                                "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors",
+                                active ? subtleBg : hoverBg,
+                              )}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", active ? accentLine : "bg-transparent")} />
+                                  <span className="truncate font-medium">{p.name}</span>
+                                </div>
+                                {p.lastCommit ? (
+                                  <div className={cn("truncate pl-3 text-[10px]", mutedCls)}>
+                                    {p.lastCommit}
+                                  </div>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2 font-mono text-[10px]">
+                                <span className={mutedCls}>{p.branch}</span>
+                                {p.changedFiles > 0 ? (
+                                  <span className="text-[#f5b955]">{p.changedFiles}</span>
+                                ) : null}
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+
+                {/* Worktrees */}
+                <section className="px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Worktrees ({gitDetails?.worktrees.length ?? 0})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowWtForm((v) => !v)}
+                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                    >
+                      <Icon name="plus" className="h-3 w-3" />
+                      <span>New</span>
+                    </button>
+                  </div>
+                  {showWtForm ? (
+                    <form onSubmit={(e) => void handleCreateWorktree(e)} className="mb-2 flex gap-1.5">
+                      <input
+                        value={newWtBranch}
+                        onChange={(e) => setNewWtBranch(e.target.value)}
+                        placeholder="feat/my-branch"
+                        className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[10.5px] focus:outline-none", borderCls)}
+                      />
+                      <button
+                        type="submit"
+                        disabled={busyKey === "wt-new"}
+                        className={cn("rounded px-2 py-1 text-[10.5px] font-medium text-[#0b0d11]", accentLine)}
+                      >
+                        Add
+                      </button>
+                    </form>
+                  ) : null}
+                  <div className="space-y-1">
+                    {(gitDetails?.worktrees ?? []).map((wt) => (
+                      <div key={wt.path} className="flex items-center justify-between gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setActiveRepoRoot(wt.path)}
+                          className="flex min-w-0 items-center gap-1.5 truncate text-left hover:underline"
+                        >
+                          <Icon name="branch" className={cn("h-3 w-3 shrink-0", wt.isMain ? accentText : mutedCls)} />
+                          <span className="truncate font-mono text-[10.5px]">{wt.branch}</span>
+                          <span className={cn("font-mono text-[9.5px]", mutedCls)}>{wt.head}</span>
+                        </button>
+                        {!wt.isMain ? (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${wt.branch}`}
+                            onClick={() => {
+                              void (async () => {
+                                const res = await removeGitWorktree(activeRepoRoot, wt.path);
+                                flash(res.ok ? `Removed ${wt.branch}` : (res.error ?? "Failed"));
+                                if (res.ok) void refreshGit(activeRepoRoot);
+                              })();
+                            }}
+                            className={cn("rounded p-0.5 hover:text-[#ff6b6b]", mutedCls)}
+                          >
+                            <Icon name="trash" className="h-3 w-3" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Changed files & inline diff + commit */}
+                <section className="px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Changes ({gitDetails?.files.length ?? 0})
+                    </span>
+                  </div>
+                  {(gitDetails?.files.length ?? 0) === 0 ? (
+                    <p className={cn("text-[11px]", mutedCls)}>Working tree clean.</p>
+                  ) : (
+                    <>
+                      <ul className={cn("divide-y", divideCls)}>
+                        {(gitDetails?.files ?? []).map((file) => {
+                          const open = selectedDiffFile === file.path;
+                          return (
+                            <li key={file.path} className="py-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleViewDiff(file.path)}
+                                className="flex w-full items-center justify-between gap-2 text-left"
+                              >
+                                <span className="min-w-0 truncate font-mono text-[10.5px]">
+                                  {file.path}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+                                  {file.added > 0 ? <span className="text-[#4ade80]">+{file.added}</span> : null}
+                                  {file.removed > 0 ? <span className="text-[#ff6b6b]">-{file.removed}</span> : null}
+                                  <span className={mutedCls}>{file.status}</span>
+                                </span>
+                              </button>
+                              {open ? (
+                                <pre className={cn("mt-1.5 max-h-40 overflow-auto rounded border p-2 font-mono text-[9.5px] leading-relaxed", borderCls, subtleBg)}>
+                                  {diffLoading ? "Loading diff…" : fileDiffText}
+                                </pre>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <form onSubmit={(e) => void handleCommit(e)} className="mt-2 flex gap-1.5">
+                        <input
+                          value={commitMsg}
+                          onChange={(e) => setCommitMsg(e.target.value)}
+                          placeholder="Commit message…"
+                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 text-[11px] focus:outline-none", borderCls)}
+                        />
+                        <button
+                          type="submit"
+                          disabled={busyKey === "commit" || !commitMsg.trim()}
+                          className={cn("rounded border px-2 py-1 text-[10.5px] font-medium disabled:opacity-40", borderCls, hoverBg)}
+                        >
+                          Commit
+                        </button>
+                      </form>
+                    </>
+                  )}
+                </section>
+              </div>
+            ) : null}
+
+            {activeTab === "chats" ? (
+              <div className={cn("flex h-full flex-col divide-y", divideCls)}>
+                {/* Chats list (local threads + live agent sessions) */}
+                <div className="max-h-[42%] shrink-0 overflow-y-auto">
+                  <div className="flex items-center justify-between px-3 py-1.5">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Chats
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleNewThread}
+                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                    >
+                      <Icon name="plus" className="h-3 w-3" />
+                      <span>New</span>
+                    </button>
+                  </div>
+                  <ul className={cn("divide-y", divideCls)}>
+                    {threads.map((th) => {
+                      const active = !selectedSessionKey && th.id === activeThread?.id;
+                      return (
+                        <li key={th.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSessionKey(null);
+                              setSelectedSession(null);
+                              setActiveThreadId(th.id);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors",
+                              active ? subtleBg : hoverBg,
+                            )}
+                          >
+                            <span className="truncate font-medium">{th.title}</span>
+                            <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                              {th.target} · {th.messages.length}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                    {(activity?.agentSessions ?? []).map((s) => {
+                      const key = `${s.source}:${s.sessionId}`;
+                      const active = selectedSessionKey === key;
+                      return (
+                        <li key={key}>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenSession(s)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors",
+                              active ? subtleBg : hoverBg,
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", s.status === "active" ? "bg-[#4ade80]" : "bg-[#64748b]")} />
+                                <span className="truncate font-medium">{s.source}</span>
+                                <span className={cn("font-mono text-[9.5px]", mutedCls)}>{s.sessionId}</span>
+                              </div>
+                              <div className={cn("truncate pl-3 text-[10px]", mutedCls)}>{s.summary}</div>
+                            </div>
+                            <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                              {formatAge(s.updatedSecsAgo)}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+
+                {/* Chat info + transcript or active thread messages */}
+                <div className="flex-1 overflow-y-auto px-3 py-2">
+                  {selectedSession ? (
+                    <div className="space-y-2">
+                      <div className={cn("flex items-center justify-between border-b pb-1.5 text-[10.5px]", borderCls)}>
+                        <div className="min-w-0">
+                          <span className="font-semibold">{selectedSession.source}</span>
+                          <span className={cn("ml-1.5 font-mono text-[9.5px]", mutedCls)}>
+                            {selectedSession.workspace} · {selectedSession.status}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void focusAppWindow(selectedSession.source)}
+                          className={cn("shrink-0 text-[10px] hover:underline", accentText)}
+                        >
+                          Focus
+                        </button>
+                      </div>
+                      {transcriptLoading ? (
+                        <p className={cn("text-[11px]", mutedCls)}>Loading transcript…</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {transcript.map((entry, idx) => (
+                            <div key={idx} className="text-[10.5px]">
+                              <div className={cn("flex items-center justify-between font-mono text-[9.5px]", mutedCls)}>
+                                <span>{entry.role}</span>
+                                <span>{entry.time}</span>
+                              </div>
+                              <p className="leading-snug">{entry.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(activeThread?.messages.length ?? 0) === 0 ? (
+                        <p className={cn("text-[11px]", mutedCls)}>
+                          Send a message below to run a command or prompt {chatTarget} in {activeProjectName}.
+                        </p>
+                      ) : (
+                        activeThread?.messages.map((m) => (
+                          <div key={m.id} className="space-y-0.5">
+                            <div className={cn("flex items-center justify-between font-mono text-[9.5px]", mutedCls)}>
+                              <span>
+                                {m.role === "user" ? `you → ${m.target}` : m.target}
+                                {m.durationMs !== undefined ? ` · ${m.durationMs}ms` : ""}
+                              </span>
+                              <span>{m.timestamp}</span>
+                            </div>
+                            <pre
+                              className={cn(
+                                "whitespace-pre-wrap break-words rounded border px-2 py-1.5 font-mono text-[10.5px] leading-relaxed",
+                                borderCls,
+                                m.role === "user" ? subtleBg : "bg-transparent",
+                                m.ok === false && "text-[#ff8f8f]",
+                              )}
+                            >
+                              {m.text}
+                            </pre>
+                          </div>
+                        ))
+                      )}
+                      {chatSending ? (
+                        <p className={cn("font-mono text-[10px]", accentText)}>Running {chatTarget}…</p>
+                      ) : null}
+                      <div ref={chatEndRef} />
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {activeTab === "tasks" ? (
+              <div className={cn("divide-y", divideCls)}>
+                {/* Pending approvals */}
+                <section className="px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Needs You ({questions.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSpawn((v) => !v)}
+                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                    >
+                      <Icon name="plus" className="h-3 w-3" />
+                      <span>New Task</span>
+                    </button>
+                  </div>
+                  {showSpawn ? (
+                    <form onSubmit={(e) => void handleSpawnTask(e)} className={cn("mb-2 space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={spawnTarget}
+                          onChange={(e) => setSpawnTarget(e.target.value as QuickCommandTarget)}
+                          className={cn("rounded border bg-transparent px-1.5 py-1 text-[10.5px]", borderCls)}
+                        >
+                          {TARGET_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt} className="bg-[#12151c] text-white">
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={spawnBranch}
+                          onChange={(e) => setSpawnBranch(e.target.value)}
+                          placeholder="Optional new branch"
+                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[10.5px]", borderCls)}
+                        />
+                      </div>
+                      <input
+                        value={spawnPrompt}
+                        onChange={(e) => setSpawnPrompt(e.target.value)}
+                        placeholder="Task prompt or command…"
+                        className={cn("w-full rounded border bg-transparent px-2 py-1 text-[11px]", borderCls)}
+                      />
+                      <button
+                        type="submit"
+                        disabled={busyKey === "spawn" || !spawnPrompt.trim()}
+                        className={cn("w-full rounded py-1 text-[10.5px] font-medium text-[#0b0d11] disabled:opacity-40", accentLine)}
+                      >
+                        Run Task
+                      </button>
+                    </form>
+                  ) : null}
+                  {questions.length === 0 ? (
+                    <p className={cn("text-[11px]", mutedCls)}>No pending approvals.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {questions.map((q) => (
+                        <div key={q.id} className={cn("space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <span className="font-semibold text-[#f5b955]">{q.agent}</span>
+                            <span className={cn("font-mono text-[9.5px]", mutedCls)}>{q.detail}</span>
+                          </div>
+                          <p className="text-[11px] leading-snug">{q.question}</p>
+                          <input
+                            value={replyNotes[q.id] ?? ""}
+                            onChange={(e) => setReplyNotes((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                            placeholder="Optional note…"
+                            className={cn("w-full rounded border bg-transparent px-2 py-1 text-[10.5px]", borderCls)}
+                          />
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyKey === q.id}
+                              onClick={() => void handleResolve(q.id, true)}
+                              className="flex-1 rounded bg-[#4ade80]/20 py-1 text-[10.5px] font-medium text-[#4ade80] hover:bg-[#4ade80]/30"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyKey === q.id}
+                              onClick={() => void handleResolve(q.id, false)}
+                              className="flex-1 rounded bg-[#ff6b6b]/20 py-1 text-[10.5px] font-medium text-[#ff6b6b] hover:bg-[#ff6b6b]/30"
+                            >
+                              Deny
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Active terminal tasks */}
+                <section className="px-3 py-2">
+                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    Running ({activity?.terminalTasks.length ?? 0})
+                  </div>
+                  {(activity?.terminalTasks.length ?? 0) === 0 ? (
+                    <p className={cn("text-[11px]", mutedCls)}>No active terminal builds.</p>
+                  ) : (
+                    <ul className={cn("divide-y", divideCls)}>
+                      {(activity?.terminalTasks ?? []).map((task) => (
+                        <li key={task.pid} className="flex items-start justify-between gap-2 py-1.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#4ade80]" />
+                              <span className="font-mono text-[10.5px] font-medium">{task.name}</span>
+                              <span className={cn("font-mono text-[9.5px]", mutedCls)}>
+                                {formatAge(task.elapsedSecs)}
+                              </span>
+                            </div>
+                            <div className={cn("truncate pl-3 font-mono text-[9.5px]", mutedCls)}>
+                              {task.commandLine}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Stop ${task.name}`}
+                            onClick={() => {
+                              void (async () => {
+                                const res = await killProcessNative(task.pid);
+                                flash(res.ok ? `Stopped ${task.name}` : (res.error ?? "Failed"));
+                                void refreshLive();
+                              })();
+                            }}
+                            className={cn("rounded p-0.5 hover:text-[#ff6b6b]", mutedCls)}
+                          >
+                            <Icon name="x" className="h-3 w-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </div>
+            ) : null}
+
+            {activeTab === "deploy" ? (
+              <div className={cn("divide-y", divideCls)}>
+                {/* Cloud & CI */}
+                <section className="px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                      Cloud &amp; CI
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Refresh deployments"
+                      onClick={() => void refreshDeployments(activeRepoRoot)}
+                      className={cn("rounded p-0.5", hoverBg, mutedCls)}
+                    >
+                      <Icon name="refresh" className="h-3 w-3" />
+                    </button>
+                  </div>
+                  {(deployments?.targets.length ?? 0) > 0 ? (
+                    <div className="mb-2 space-y-1">
+                      {deployments?.targets.map((t) => (
+                        <div key={`${t.provider}-${t.configFile}`} className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium">{t.provider}</span>
+                          <span className={cn("font-mono text-[10px]", mutedCls)}>{t.configFile}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {(deployments?.ciRuns.length ?? 0) === 0 ? (
+                    <p className={cn("text-[11px]", mutedCls)}>
+                      No recent GitHub Actions runs found.
+                    </p>
+                  ) : (
+                    <ul className={cn("divide-y", divideCls)}>
+                      {deployments?.ciRuns.map((run) => {
+                        const dot =
+                          run.conclusion === "success"
+                            ? "bg-[#4ade80]"
+                            : run.conclusion === "failure"
+                              ? "bg-[#ff6b6b]"
+                              : "bg-[#f5b955]";
+                        return (
+                          <li key={run.id} className="py-1.5">
+                            <button
+                              type="button"
+                              onClick={() => run.url && void openExternalUrlNative(run.url)}
+                              className="flex w-full items-center justify-between gap-2 text-left hover:opacity-85"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
+                                <span className="truncate font-medium">{run.title}</span>
+                              </div>
+                              <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                                {run.branch}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+
+                {/* Localhost ports */}
+                <section className="px-3 py-2">
+                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    Local Servers ({deployments?.localPorts.length ?? activity?.listeningPorts.length ?? 0})
+                  </div>
+                  {((deployments?.localPorts ?? activity?.listeningPorts ?? []).length === 0) ? (
+                    <p className={cn("text-[11px]", mutedCls)}>No listening dev ports.</p>
+                  ) : (
+                    <ul className={cn("divide-y", divideCls)}>
+                      {(deployments?.localPorts ?? activity?.listeningPorts ?? []).map((port) => (
+                        <li key={`${port.port}-${port.pid}`} className="flex items-center justify-between gap-2 py-1">
+                          <button
+                            type="button"
+                            onClick={() => void openLocalUrlNative(port.url)}
+                            className="flex min-w-0 items-center gap-1.5 text-left hover:underline"
+                          >
+                            <span className="font-mono text-[10.5px] font-semibold">{port.port}</span>
+                            <span className={cn("truncate text-[10.5px]", mutedCls)}>{port.processName}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Stop port ${port.port}`}
+                            onClick={() => {
+                              void (async () => {
+                                const res = await killProcessNative(port.pid);
+                                flash(res.ok ? `Closed :${port.port}` : (res.error ?? "Failed"));
+                                void refreshDeployments(activeRepoRoot);
+                              })();
+                            }}
+                            className={cn("rounded p-0.5 hover:text-[#ff6b6b]", mutedCls)}
+                          >
+                            <Icon name="x" className="h-3 w-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+
+                {/* Docker containers */}
+                <section className="px-3 py-2">
+                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    Docker ({deployments?.dockerContainers.length ?? activity?.dockerContainers.length ?? 0})
+                  </div>
+                  {((deployments?.dockerContainers ?? activity?.dockerContainers ?? []).length === 0) ? (
+                    <p className={cn("text-[11px]", mutedCls)}>Docker engine idle.</p>
+                  ) : (
+                    <ul className={cn("divide-y", divideCls)}>
+                      {(deployments?.dockerContainers ?? activity?.dockerContainers ?? []).map((c) => (
+                        <li key={c.name} className="flex items-center justify-between gap-2 py-1">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", c.running ? "bg-[#4ade80]" : "bg-[#64748b]")} />
+                            <span className="truncate font-mono text-[10.5px]">{c.name}</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={c.running ? `Stop ${c.name}` : `Start ${c.name}`}
+                              onClick={() => {
+                                void (async () => {
+                                  const res = await runDockerAction(c.name, c.running ? "stop" : "start");
+                                  flash(res.ok ? `${c.running ? "Stopped" : "Started"} ${c.name}` : (res.error ?? "Failed"));
+                                  void refreshDeployments(activeRepoRoot);
+                                })();
+                              }}
+                              className={cn("rounded p-0.5", hoverBg, mutedCls)}
+                            >
+                              <Icon name={c.running ? "pause" : "play"} className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Restart ${c.name}`}
+                              onClick={() => {
+                                void (async () => {
+                                  const res = await runDockerAction(c.name, "restart");
+                                  flash(res.ok ? `Restarted ${c.name}` : (res.error ?? "Failed"));
+                                  void refreshDeployments(activeRepoRoot);
+                                })();
+                              }}
+                              className={cn("rounded p-0.5", hoverBg, mutedCls)}
+                            >
+                              <Icon name="refresh" className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Persistent minimalist bottom chatbox */}
+          {showChatbox ? (
+            <form
+              onSubmit={(e) => void handleChatSubmit(e)}
+              className={cn("flex shrink-0 items-center gap-1.5 border-t px-2.5 py-2", borderCls)}
+            >
+              <select
+                aria-label="Target agent"
+                value={chatTarget}
+                onChange={(e) => setChatTarget(e.target.value as QuickCommandTarget)}
+                className={cn("rounded border bg-transparent px-1 py-1 font-mono text-[10px] focus:outline-none", borderCls, mutedCls)}
+              >
+                {TARGET_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt} className="bg-[#12151c] text-white">
+                    {opt}
+                  </option>
+                ))}
+              </select>
+              <input
+                data-testid="rail-chat-input"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder={`Ask ${chatTarget} or run in ${activeProjectName}…`}
+                className={cn("min-w-0 flex-1 bg-transparent px-1.5 py-1 text-[11px] focus:outline-none")}
+              />
+              <button
+                type="submit"
+                aria-label="Send message"
+                disabled={chatSending || !chatInput.trim()}
+                className={cn("rounded p-1 transition-colors disabled:opacity-35", hoverBg, accentText)}
+              >
+                <Icon name="send" className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          ) : null}
+        </>
+      )}
+    </aside>
+  );
+}

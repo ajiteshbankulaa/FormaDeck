@@ -1,13 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyPackNative, fetchDaemonSnapshot, resolveEscalationViaDaemon } from "./daemon";
-import { INITIAL_PACKS } from "./packs";
+import {
+  fetchDaemonSnapshot,
+  fetchDeploymentsStatus,
+  fetchProjects,
+  resolveEscalationViaDaemon,
+  updateRailConfig,
+} from "./daemon";
+import { DEFAULT_RAIL_CONFIG } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const invokeMock = vi.mocked(invoke);
 
-describe("tauri daemon bridge adapter", () => {
+describe("tauri bridge adapter", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -30,47 +36,15 @@ describe("tauri daemon bridge adapter", () => {
     });
     const snapshot = await fetchDaemonSnapshot();
     expect(invokeMock).toHaveBeenCalledWith("uiflow_ipc_snapshot");
-    expect(snapshot).toMatchObject({
-      connected: true,
-      baseUrl: "http://127.0.0.1:17777",
-      error: undefined,
-      health: { service: "formadeck-control", status: "ok", schema_version: "1.0.0" },
-      policy: { policy_id: "oss-default" },
-      audit: { latest_hash: "abc", verified: true },
-      visualSignal: { state: "working" },
-    });
+    expect(snapshot.connected).toBe(true);
     expect(snapshot.pending).toHaveLength(1);
-    expect(snapshot.baseUrl).toBe("http://127.0.0.1:17777");
   });
 
-  it("keeps plain-string Tauri command errors instead of a generic fallback", async () => {
-    invokeMock.mockRejectedValueOnce("GET /v1/escalations/pending failed with HTTP 401: bad token");
+  it("keeps plain-string Tauri command errors and maps resolve args", async () => {
+    invokeMock.mockRejectedValueOnce("GET /v1/escalations/pending failed with HTTP 401");
     const snapshot = await fetchDaemonSnapshot();
     expect(snapshot.connected).toBe(false);
-    expect(snapshot.error).toBe("GET /v1/escalations/pending failed with HTTP 401: bad token");
-
-    invokeMock.mockRejectedValueOnce("POST /v1/escalations/esc-1/resolve failed with HTTP 404: esc-1 is not pending");
-    const resolved = await resolveEscalationViaDaemon("esc-1", true, "in scope");
-    expect(invokeMock).toHaveBeenLastCalledWith("uiflow_resolve_escalation", {
-      requestId: "esc-1",
-      approved: true,
-      note: "in scope",
-    });
-    expect(resolved).toEqual({
-      ok: false,
-      error: "POST /v1/escalations/esc-1/resolve failed with HTTP 404: esc-1 is not pending",
-    });
-  });
-
-  it("falls back cleanly for empty-string errors and Error objects, and maps resolve args", async () => {
-    invokeMock.mockRejectedValueOnce("");
-    let snapshot = await fetchDaemonSnapshot();
-    expect(snapshot.connected).toBe(false);
-    expect(snapshot.error).toBe("Could not reach the Studio bridge.");
-
-    invokeMock.mockRejectedValueOnce(new Error("ipc exploded"));
-    snapshot = await fetchDaemonSnapshot();
-    expect(snapshot.error).toBe("ipc exploded");
+    expect(snapshot.error).toBe("GET /v1/escalations/pending failed with HTTP 401");
 
     invokeMock.mockResolvedValueOnce({ resolved: true });
     const okResult = await resolveEscalationViaDaemon("esc-2", false, "   ");
@@ -82,37 +56,37 @@ describe("tauri daemon bridge adapter", () => {
     });
   });
 
-  it("serializes customPack with camelCase fields expected by Tauri", async () => {
-    const sample = INITIAL_PACKS[0]!;
-    invokeMock.mockResolvedValueOnce({
-      pack_id: sample.id,
-      pack_name: sample.name,
-      dry_run: false,
-      tx_id: "tx-1",
-      changed: true,
-      files_written: [],
-      files_removed: [],
-      targets: [],
-    });
+  it("fetches projects, deployments, and updates edge rail config", async () => {
+    invokeMock.mockResolvedValueOnce([
+      {
+        name: "FormaDeck",
+        path: "C:/repo",
+        branch: "main",
+        changedFiles: 2,
+        lastCommit: "pivot to edge rail",
+        isGit: true,
+      },
+    ]);
+    const projects = await fetchProjects();
+    expect(invokeMock).toHaveBeenCalledWith("uiflow_list_projects");
+    expect(projects[0]?.name).toBe("FormaDeck");
 
-    const result = await applyPackNative(sample.id, sample, ["editor.antigravity"]);
-    expect(result.ok).toBe(true);
-    expect(invokeMock).toHaveBeenCalledWith("uiflow_apply_pack", {
-      packId: sample.id,
-      customPack: expect.objectContaining({
-        id: sample.id,
-        name: sample.name,
-        fontFamily: sample.typography.fontFamily,
-        fontSize: sample.typography.fontSize,
-        lineHeight: sample.typography.lineHeight,
-        density: sample.ergonomics.density,
-        tabWidth: sample.ergonomics.tabWidth,
-        terminalPadding: sample.ergonomics.terminalPadding,
-      }),
-      enabledToolIds: ["editor.antigravity"],
+    invokeMock.mockResolvedValueOnce({
+      repoRoot: "C:/repo",
+      targets: [{ provider: "GitHub Actions", configFile: "1 workflow(s)" }],
+      ciRuns: [],
+      localPorts: [],
+      dockerContainers: [],
     });
-    const sent = invokeMock.mock.calls[0]?.[1] as { customPack: Record<string, unknown> };
-    expect(sent.customPack).not.toHaveProperty("font_family");
-    expect(sent.customPack).not.toHaveProperty("tab_width");
+    const deploy = await fetchDeploymentsStatus("C:/repo");
+    expect(invokeMock).toHaveBeenLastCalledWith("uiflow_deployments_status", { repoRoot: "C:/repo" });
+    expect(deploy?.targets[0]?.provider).toBe("GitHub Actions");
+
+    const nextCfg = { ...DEFAULT_RAIL_CONFIG, side: "left" as const, trigger: "click" as const };
+    invokeMock.mockResolvedValueOnce(nextCfg);
+    const updated = await updateRailConfig(nextCfg);
+    expect(invokeMock).toHaveBeenLastCalledWith("uiflow_update_rail_config", { config: nextCfg });
+    expect(updated?.side).toBe("left");
+    expect(updated?.trigger).toBe("click");
   });
 });

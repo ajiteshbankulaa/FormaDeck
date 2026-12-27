@@ -1,54 +1,65 @@
 import { useEffect, useState } from "react";
-import { getOverlayState, type OverlaySyncPayload } from "../lib/daemon";
-import { OrchestratorPanel, type OrchestratorTab } from "./OrchestratorPanel";
+import { CommandRail } from "../components/CommandRail";
+import { getRailConfig } from "../lib/daemon";
+import { loadRailPreferences, saveRailPreferences, type RailPreferences, type RailTabId } from "../lib/types";
 
-function isValidTab(value: unknown): value is OrchestratorTab {
-  return value === "agents" || value === "chat" || value === "diff" || value === "runtime";
+function isValidTab(value: unknown): value is RailTabId {
+  return value === "projects" || value === "chats" || value === "tasks" || value === "deploy";
 }
 
 export function PopoutOrchestratorWindow() {
-  const [aesthetic, setAesthetic] = useState("obsidian");
-  const [tab, setTab] = useState<OrchestratorTab>("agents");
+  const [prefs, setPrefs] = useState<RailPreferences>(() => loadRailPreferences());
+  const [tab, setTab] = useState<RailTabId>("projects");
 
   useEffect(() => {
-    document.documentElement.classList.add("overlay-transparent");
-    document.documentElement.dataset.aesthetic = aesthetic;
-    return () => {
-      document.documentElement.classList.remove("overlay-transparent");
-    };
-  }, [aesthetic]);
+    document.documentElement.dataset.theme = prefs.config.theme;
+  }, [prefs.config.theme]);
 
   useEffect(() => {
     let active = true;
-    let unlistenState: (() => void) | undefined;
+    let unlistenCfg: (() => void) | undefined;
     let unlistenTab: (() => void) | undefined;
 
     void (async () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
-        unlistenState = await listen<OverlaySyncPayload>("formadeck:overlay-state", (ev) => {
+        unlistenCfg = await listen<RailPreferences["config"]>("formadeck:rail-config", (ev) => {
           if (!active) return;
-          setAesthetic(ev.payload.aesthetic);
+          setPrefs((prev) => ({ ...prev, config: ev.payload }));
         });
         unlistenTab = await listen<string>("formadeck:popout-tab", (ev) => {
           if (!active) return;
           if (isValidTab(ev.payload)) setTab(ev.payload);
         });
-        const initial = await getOverlayState();
-        if (active && initial) {
-          setAesthetic(initial.aesthetic);
+        const remote = await getRailConfig();
+        if (active && remote) {
+          setPrefs((prev) => ({ ...prev, config: remote }));
         }
       } catch {
-        // browser preview fallback
+        // browser fallback
       }
     })();
 
     return () => {
       active = false;
-      unlistenState?.();
+      unlistenCfg?.();
       unlistenTab?.();
     };
   }, []);
 
-  return <OrchestratorPanel mode="popout" aesthetic={aesthetic} initialTab={tab} />;
+  const handlePrefsChange = (next: RailPreferences) => {
+    setPrefs(next);
+    saveRailPreferences(next);
+  };
+
+  return (
+    <div className="h-screen w-screen bg-transparent p-1">
+      <CommandRail
+        mode="popout"
+        prefs={prefs}
+        onPrefsChange={handlePrefsChange}
+        initialTab={tab}
+      />
+    </div>
+  );
 }

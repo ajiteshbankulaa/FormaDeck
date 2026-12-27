@@ -3,7 +3,7 @@ name = "uiflow-studio-tauri"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Native Tauri v2 desktop host for FormaDeck Studio with real adapter control and OS overlays."
+description = "Native Tauri v2 Edge Command Rail for multi-agent workflows, projects, tasks, and deployments."
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -15,7 +15,4 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 uiflow-core = { path = "../../../crates/uiflow-core" }
-uiflow-adapters = { path = "../../../crates/uiflow-adapters" }
-uiflow-assets = { path = "../../../crates/uiflow-assets" }
 uiflow-control = { path = "../../../crates/uiflow-control" }
-uiflow-app = { path = "../../../crates/uiflow-app", default-features = false }

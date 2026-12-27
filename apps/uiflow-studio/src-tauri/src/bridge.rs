@@ -1,29 +1,25 @@
-//! Real desktop backend bridge for FormaDeck Studio.
+//! Lean desktop backend bridge for the FormaDeck Edge Command Rail.
 //!
-//! Uses `uiflow-app`, `uiflow-adapters`, `uiflow-assets`, and `uiflow-control`
-//! directly in-process so tool detection, diff previews, transactional
-//! apply/undo, per-tool reset, Docker/Git/process telemetry, and live hook
-//! event ingestion all work out of the box even if `uiflowd` is not running.
+//! Provides real local telemetry (projects, agent sessions, terminal tasks,
+//! Docker containers, listening localhost ports, Git diffs/worktrees/commits,
+//! deployment targets & GitHub Actions runs), quick command dispatch, and an
+//! embedded loopback event ingestion bridge for live agent hook escalations.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::Mutex as AsyncMutex;
+use uiflow_control::ControlPlane;
 
-/// Serializes transactional applies and undos so rapid clicks never race on
-/// target config files or the audit ledger.
-fn apply_mutex() -> &'static AsyncMutex<()> {
-    static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| AsyncMutex::new(()))
-}
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Shared live runtime holding the embedded `ControlPlane` and recent hook events.
 #[derive(Clone, Default)]
@@ -78,89 +74,13 @@ impl BridgeRuntime {
         let plane = maybe_plane?;
         match plane
             .broker
-            .resolve(request_id, approved, "formadeck-studio", note)
+            .resolve(request_id, approved, "formadeck-rail", note)
         {
             Ok(resp) => Some(serde_json::to_value(resp).map_err(|e| e.to_string())),
             Err(uiflow_core::CoreError::NotFound(_)) => None,
             Err(err) => Some(Err(err.to_string())),
         }
     }
-}
-use uiflow_adapters::AdapterBundle;
-use uiflow_app::apply::{
-    apply_pack as app_apply_pack, cli_actor, undo_transaction, ApplyOptions, ApplyReport,
-    UndoReport,
-};
-use uiflow_app::doctor::run_doctor;
-use uiflow_app::packs::load_available_packs;
-use uiflow_app::paths::RuntimeEnv;
-use uiflow_assets::StarterPack;
-use uiflow_control::ControlPlane;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Resolve the runtime environment, finding bundled `packs/` from the repo
-/// root when running in dev mode or next to the executable.
-pub fn runtime_env() -> Result<RuntimeEnv, String> {
-    let mut env = RuntimeEnv::discover(None, None, None)
-        .map_err(|err| format!("Could not resolve FormaDeck environment: {err}"))?;
-    if !env.bundled_packs_dir.is_dir() {
-        let candidates = [
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../packs"),
-            std::env::current_dir()
-                .unwrap_or_default()
-                .join("packs"),
-            std::env::current_dir()
-                .unwrap_or_default()
-                .join("../../packs"),
-        ];
-        for cand in candidates {
-            if cand.is_dir() {
-                env.bundled_packs_dir = cand;
-                break;
-            }
-        }
-    }
-    Ok(env)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedToolInfo {
-    pub id: String,
-    pub display_name: String,
-    pub kind: String,
-    pub detected: bool,
-    pub config_path: String,
-    pub capabilities: String,
-    pub status_detail: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtendedToolInfo {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub installed: bool,
-    pub running: bool,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnvironmentSnapshot {
-    pub uiflow_home: String,
-    pub bundled_packs_dir: String,
-    pub active_pack_id: Option<String>,
-    pub detected_count: usize,
-    pub total_count: usize,
-    pub tools: Vec<DetectedToolInfo>,
-    pub extended_tools: Vec<ExtendedToolInfo>,
-    pub electron_apps: Vec<crate::electron_cdp::ElectronAppInfo>,
-    pub packs: Vec<Value>,
-    pub recent_tx_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +98,46 @@ pub struct GitRepoInfo {
     pub branch: String,
     pub changed_files: usize,
     pub root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    pub changed_files: usize,
+    pub last_commit: String,
+    pub is_git: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployTargetInfo {
+    pub provider: String,
+    pub config_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRunInfo {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub conclusion: String,
+    pub branch: String,
+    pub url: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentsSnapshot {
+    pub repo_root: String,
+    pub targets: Vec<DeployTargetInfo>,
+    pub ci_runs: Vec<CloudRunInfo>,
+    pub local_ports: Vec<ListeningPortInfo>,
+    pub docker_containers: Vec<DockerContainerInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,71 +247,6 @@ pub struct LiveActivitySnapshot {
     pub checked_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomPackInput {
-    pub id: String,
-    pub name: String,
-    pub tagline: Option<String>,
-    pub bg: String,
-    pub surface: String,
-    pub accent: String,
-    pub secondary: String,
-    pub text: String,
-    pub muted: String,
-    pub font_family: String,
-    pub font_size: f64,
-    pub line_height: f64,
-    pub density: String,
-    pub tab_width: u32,
-    pub terminal_padding: u32,
-}
-
-fn default_config_path_hint(adapter_id: &str) -> String {
-    match adapter_id {
-        "terminal.windows-terminal" => {
-            "%LOCALAPPDATA%/Packages/Microsoft.WindowsTerminal/settings.json"
-        }
-        "terminal.ghostty" => "~/.config/ghostty/config",
-        "terminal.wezterm" => "~/.wezterm.lua",
-        "terminal.kitty" => "~/.config/kitty/kitty.conf",
-        "terminal.alacritty" => "~/.config/alacritty/alacritty.toml",
-        "terminal.iterm2" => "~/Library/Application Support/iTerm2/DynamicProfiles",
-        "editor.vscode" => "%APPDATA%/Code/User/settings.json",
-        "editor.cursor" => "%APPDATA%/Cursor/User/settings.json",
-        "editor.windsurf" => "%APPDATA%/Windsurf/User/settings.json",
-        "editor.antigravity" => "%APPDATA%/Antigravity/User/settings.json",
-        "editor.zed" => "~/.config/zed/settings.json",
-        "editor.neovim" => "~/.config/nvim/init.lua",
-        "claude-code" => "~/.claude/settings.json",
-        "codex-cli" => "~/.codex/config.toml",
-        "gemini-cli" => "~/.gemini/settings.json",
-        "opencode" => "~/.config/opencode/opencode.json",
-        "freebuff" => "~/.uiflow/generated/freebuff-theme.json",
-        _ => "auto-detected",
-    }
-    .to_string()
-}
-
-fn tool_capabilities_hint(adapter_id: &str) -> &'static str {
-    match adapter_id {
-        "terminal.windows-terminal" => "Live color scheme + font + padding",
-        "terminal.ghostty" | "terminal.wezterm" | "terminal.kitty" | "terminal.alacritty"
-        | "terminal.iterm2" => "Live terminal palette + font",
-        "editor.vscode" | "editor.antigravity" | "editor.cursor" | "editor.windsurf" => {
-            "Instant live colors + theme extension + layout"
-        }
-        "editor.zed" | "editor.neovim" => "Live theme file + editor settings",
-        "codex-cli" => "Live event hooks + Petdex sprite (TUI uses terminal colors)",
-        "gemini-cli" => "Custom TUI theme + live event hooks",
-        "claude-code" => "TUI theme + themed statusline + live event hooks",
-        "opencode" => "Custom TUI theme + event bridge plugin",
-        "freebuff" => "Theme JSON export + desktop hooks",
-        _ => "Auto-detected",
-    }
-}
-
-/// Fast subprocess-free lookup for a CLI executable on `PATH`.
 fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     let exts: &[&str] = if cfg!(windows) {
@@ -372,25 +267,6 @@ fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn has_codex_desktop_package() -> bool {
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let packages = PathBuf::from(local).join("Packages");
-            if let Ok(entries) = fs::read_dir(packages) {
-                for entry in entries.flatten() {
-                    if let Some(name) = entry.file_name().to_str() {
-                        if name.starts_with("OpenAI.Codex_") {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 fn silent_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -401,8 +277,55 @@ fn silent_command(program: &str) -> Command {
     cmd
 }
 
-fn command_exists(program: &str) -> bool {
-    find_binary_on_path(&[program]).is_some()
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn default_repo_root() -> Option<PathBuf> {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .map(strip_windows_verbatim)
+        .ok()
+        .or_else(|| std::env::current_dir().ok().map(strip_windows_verbatim))
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn truncate_inline(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let mut out: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn read_file_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn detect_running_process_names() -> BTreeSet<String> {
@@ -428,20 +351,14 @@ fn detect_running_process_names() -> BTreeSet<String> {
         ("nvim", "Neovim"),
         ("windowsterminal", "Windows Terminal"),
         ("wt.exe", "Windows Terminal"),
-        ("ghostty", "Ghostty"),
-        ("wezterm", "WezTerm"),
-        ("kitty", "Kitty"),
-        ("alacritty", "Alacritty"),
         ("claude", "Claude Code"),
         ("codex", "Codex"),
-        ("codex-computer-use", "Codex"),
         ("openai.codex", "Codex"),
         ("gemini", "Gemini CLI"),
         ("opencode", "OpenCode"),
         ("freebuff", "Freebuff"),
         ("docker desktop", "Docker"),
         ("dockerd", "Docker"),
-        ("docker", "Docker"),
         ("com.docker.backend", "Docker"),
         ("lazygit", "lazygit"),
     ];
@@ -493,34 +410,6 @@ fn query_docker_containers() -> Vec<DockerContainerInfo> {
         .collect()
 }
 
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-fn read_file_tail(path: &Path, max_bytes: u64) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(max_bytes);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
-}
-
-fn truncate_inline(text: &str, max_chars: usize) -> String {
-    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if clean.chars().count() <= max_chars {
-        clean
-    } else {
-        let mut out: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
-
 fn extract_latest_summary_from_jsonl(tail: &str, source_hint: &str) -> Option<String> {
     for line in tail.lines().rev() {
         let trimmed = line.trim();
@@ -530,7 +419,6 @@ fn extract_latest_summary_from_jsonl(tail: &str, source_hint: &str) -> Option<St
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        // Antigravity transcript entries often have toolSummary / summary / message / content / text.
         let candidate = val
             .pointer("/toolSummary")
             .and_then(Value::as_str)
@@ -571,27 +459,21 @@ fn scan_antigravity_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSessi
             .join(".system_generated")
             .join("logs")
             .join("transcript.jsonl");
-        let target = if transcript.is_file() {
-            transcript
-        } else {
+        if !transcript.is_file() {
+            continue;
+        }
+        let Ok(modified) = fs::metadata(&transcript).and_then(|m| m.modified()) else {
             continue;
         };
-        let Ok(meta) = fs::metadata(&target) else {
-            continue;
-        };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let age = now.duration_since(modified).unwrap_or_default();
-        if age.as_secs() > 86_400 {
+        if now.duration_since(modified).unwrap_or_default().as_secs() > 86_400 {
             continue;
         }
         let id = entry.file_name().to_string_lossy().to_string();
-        dirs.push((modified, target, id));
+        dirs.push((modified, transcript, id));
     }
     dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
     dirs.into_iter()
-        .take(3)
+        .take(4)
         .map(|(modified, transcript, id)| {
             let secs_ago = now.duration_since(modified).unwrap_or_default().as_secs();
             let summary = read_file_tail(&transcript, 16 * 1024)
@@ -636,7 +518,7 @@ fn scan_codex_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSession> {
     files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files
         .into_iter()
-        .take(2)
+        .take(3)
         .map(|(modified, path)| {
             let secs_ago = now.duration_since(modified).unwrap_or_default().as_secs();
             let summary = read_file_tail(&path, 16 * 1024)
@@ -709,7 +591,6 @@ Get-CimInstance Win32_Process | Where-Object {
                 let name = v.get("name")?.as_str()?.trim();
                 let pid = v.get("pid")?.as_u64()? as u32;
                 let elapsed = v.get("elapsedSecs").and_then(Value::as_u64).unwrap_or(0);
-                // Skip noisy internal Node/Vite/MCP helper processes with huge flags.
                 if cmd.contains("--mcp") || cmd.contains("typescript-language-server") {
                     return None;
                 }
@@ -729,7 +610,303 @@ Get-CimInstance Win32_Process | Where-Object {
     }
 }
 
-/// Run a quick command (`shell`, `codex`, or `gemini`) from the Edge Drawer with a 20s timeout.
+fn inspect_project_dir(path: &Path) -> Option<ProjectInfo> {
+    if !path.is_dir() {
+        return None;
+    }
+    let clean = strip_windows_verbatim(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+    let name = clean
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project")
+        .to_string();
+    let is_git = clean.join(".git").exists();
+    if !is_git {
+        return Some(ProjectInfo {
+            name,
+            path: clean.display().to_string(),
+            branch: String::new(),
+            changed_files: 0,
+            last_commit: String::new(),
+            is_git: false,
+        });
+    }
+    let root_s = clean.to_string_lossy().to_string();
+    let branch = silent_command("git")
+        .args(["-C", &root_s, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "HEAD".to_string());
+    let changed_files = silent_command("git")
+        .args(["-C", &root_s, "status", "--short"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    let last_commit = silent_command("git")
+        .args(["-C", &root_s, "log", "-n", "1", "--pretty=format:%s"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| truncate_inline(&String::from_utf8_lossy(&o.stdout), 60))
+        .unwrap_or_default();
+    Some(ProjectInfo {
+        name,
+        path: clean.display().to_string(),
+        branch,
+        changed_files,
+        last_commit,
+        is_git: true,
+    })
+}
+
+fn discover_projects_in(roots: &[PathBuf], current_root: Option<&Path>) -> Vec<ProjectInfo> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(cur) = current_root {
+        if cur.is_dir() && cur.join(".git").exists() {
+            candidates.push(cur.to_path_buf());
+        }
+    }
+    for parent in roots {
+        let Ok(entries) = fs::read_dir(parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.join(".git").exists() {
+                candidates.push(p);
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut projects = Vec::new();
+    for candidate in candidates {
+        if projects.len() >= 12 {
+            break;
+        }
+        let norm = strip_windows_verbatim(
+            candidate
+                .canonicalize()
+                .unwrap_or_else(|_| candidate.clone()),
+        );
+        let key = norm.to_string_lossy().to_lowercase().replace('\\', "/");
+        if seen.insert(key) {
+            if let Some(info) = inspect_project_dir(&norm) {
+                projects.push(info);
+            }
+        }
+    }
+    projects
+}
+
+/// Auto-discover local git projects starting with the active workspace.
+pub fn list_projects() -> Vec<ProjectInfo> {
+    let current = default_repo_root();
+    let mut roots = Vec::new();
+    if let Some(home) = user_home_dir() {
+        for sub in ["Desktop", "Projects", "dev", "code", "src"] {
+            let p = home.join(sub);
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+    }
+    discover_projects_in(&roots, current.as_deref())
+}
+
+fn detect_deploy_targets(root: &Path) -> Vec<DeployTargetInfo> {
+    let mut out = Vec::new();
+    let checks = [
+        ("vercel.json", "Vercel"),
+        ("wrangler.toml", "Cloudflare Workers"),
+        ("wrangler.jsonc", "Cloudflare Workers"),
+        ("fly.toml", "Fly.io"),
+        ("netlify.toml", "Netlify"),
+        ("railway.json", "Railway"),
+        ("render.yaml", "Render"),
+        ("Dockerfile", "Docker"),
+        ("docker-compose.yml", "Docker Compose"),
+        ("docker-compose.yaml", "Docker Compose"),
+    ];
+    let mut seen_providers = HashSet::new();
+    for (file, provider) in checks {
+        if root.join(file).is_file() && seen_providers.insert(provider) {
+            out.push(DeployTargetInfo {
+                provider: provider.to_string(),
+                config_file: file.to_string(),
+            });
+        }
+    }
+    let wf_dir = root.join(".github").join("workflows");
+    if wf_dir.is_dir() {
+        let count = fs::read_dir(&wf_dir)
+            .ok()
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        let name = e.file_name().to_string_lossy().to_lowercase();
+                        name.ends_with(".yml") || name.ends_with(".yaml")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        if count > 0 {
+            out.push(DeployTargetInfo {
+                provider: "GitHub Actions".to_string(),
+                config_file: format!("{count} workflow(s)"),
+            });
+        }
+    }
+    out
+}
+
+fn query_gh_runs(root: &Path) -> Vec<CloudRunInfo> {
+    if find_binary_on_path(&["gh"]).is_none() || !root.join(".git").exists() {
+        return Vec::new();
+    }
+    let Ok(out) = silent_command("gh")
+        .current_dir(root)
+        .args([
+            "run",
+            "list",
+            "--limit",
+            "5",
+            "--json",
+            "databaseId,displayTitle,status,conclusion,headBranch,url,updatedAt",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let id = v
+                .get("databaseId")
+                .map(|x| x.to_string())
+                .unwrap_or_default();
+            if id.is_empty() {
+                return None;
+            }
+            Some(CloudRunInfo {
+                id,
+                title: v
+                    .get("displayTitle")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Workflow")
+                    .to_string(),
+                status: v
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
+                conclusion: v
+                    .get("conclusion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                branch: v
+                    .get("headBranch")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                url: v
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                updated_at: v
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Inspect detected deploy providers, recent GitHub Actions runs, localhost ports, and Docker.
+pub fn deployments_status(repo_root: Option<String>) -> DeploymentsSnapshot {
+    let root = repo_root
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(default_repo_root)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let clean = strip_windows_verbatim(root.canonicalize().unwrap_or(root));
+    let targets = detect_deploy_targets(&clean);
+    let ci_runs = query_gh_runs(&clean);
+    let local_ports = query_listening_dev_ports();
+    let running_apps = detect_running_process_names();
+    let docker_containers =
+        if find_binary_on_path(&["docker"]).is_some() && running_apps.contains("Docker") {
+            query_docker_containers()
+        } else {
+            Vec::new()
+        };
+    DeploymentsSnapshot {
+        repo_root: clean.display().to_string(),
+        targets,
+        ci_runs,
+        local_ports,
+        docker_containers,
+    }
+}
+
+/// Live running dev apps, terminal tasks, Antigravity/Codex sessions, Docker containers,
+/// Git status, and live hook events.
+pub fn live_activity(runtime: &BridgeRuntime) -> LiveActivitySnapshot {
+    let now = SystemTime::now();
+    let running_apps: Vec<String> = detect_running_process_names().into_iter().collect();
+    let terminal_tasks = query_live_terminal_tasks();
+    let mut agent_sessions = Vec::new();
+    if let Some(home) = user_home_dir() {
+        agent_sessions.extend(scan_antigravity_sessions(&home, now));
+        agent_sessions.extend(scan_codex_sessions(&home, now));
+    }
+    agent_sessions.sort_by_key(|s| s.updated_secs_ago);
+    let docker_containers =
+        if find_binary_on_path(&["docker"]).is_some() && running_apps.iter().any(|a| a == "Docker")
+        {
+            query_docker_containers()
+        } else {
+            Vec::new()
+        };
+    let listening_ports = query_listening_dev_ports();
+    let git = query_git_status();
+    let secs = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    LiveActivitySnapshot {
+        running_apps,
+        terminal_tasks,
+        agent_sessions,
+        docker_containers,
+        listening_ports,
+        git,
+        recent_events: runtime.recent_events(),
+        pending_escalations: runtime.pending_escalations(),
+        checked_at: secs.to_string(),
+    }
+}
+
+/// Run a quick command (`shell`, `codex`, `gemini`, `claude`, or `opencode`) with a 30s timeout.
 pub fn run_quick_command(
     command: String,
     target: Option<String>,
@@ -743,12 +920,7 @@ pub fn run_quick_command(
         .filter(|c| !c.trim().is_empty())
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .canonicalize()
-                .ok()
-        })
+        .or_else(default_repo_root)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     let mode = target.unwrap_or_else(|| "shell".to_string()).to_lowercase();
@@ -911,29 +1083,6 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
     }
 }
 
-fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let s = path.to_string_lossy();
-        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path
-}
-
-fn default_repo_root() -> Option<PathBuf> {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .map(strip_windows_verbatim)
-        .ok()
-        .or_else(|| std::env::current_dir().ok().map(strip_windows_verbatim))
-}
-
 fn resolve_repo_root(repo_root: Option<String>) -> Result<PathBuf, String> {
     let candidate = repo_root
         .filter(|s| !s.trim().is_empty())
@@ -1067,40 +1216,59 @@ pub fn kill_process(pid: u32) -> Result<String, String> {
     }
 }
 
-/// Open a validated localhost URL in the user's default browser.
-pub fn open_local_url(url: String) -> Result<String, String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:")) {
-        return Err("Only localhost HTTP URLs (127.0.0.1 or localhost) may be opened.".to_string());
-    }
-    if trimmed.chars().any(|c| {
-        c.is_whitespace()
-            || matches!(c, '&' | '|' | ';' | '"' | '\'' | '`' | '$' | '<' | '>')
-    }) {
-        return Err("URL contains invalid characters.".to_string());
-    }
+fn spawn_browser(url: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
         silent_command("cmd")
-            .args(["/C", "start", "", trimmed])
+            .args(["/C", "start", "", url])
             .spawn()
             .map_err(|err| format!("Failed opening browser: {err}"))?;
     }
     #[cfg(target_os = "macos")]
     {
         silent_command("open")
-            .arg(trimmed)
+            .arg(url)
             .spawn()
             .map_err(|err| format!("Failed opening browser: {err}"))?;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         silent_command("xdg-open")
-            .arg(trimmed)
+            .arg(url)
             .spawn()
             .map_err(|err| format!("Failed opening browser: {err}"))?;
     }
-    Ok(format!("Opened {trimmed}."))
+    Ok(format!("Opened {url}."))
+}
+
+fn has_unsafe_url_chars(url: &str) -> bool {
+    url.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '&' | '|' | ';' | '"' | '\'' | '`' | '$' | '<' | '>')
+    })
+}
+
+/// Open a validated localhost URL in the user's default browser.
+pub fn open_local_url(url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:")) {
+        return Err("Only localhost HTTP URLs (127.0.0.1 or localhost) may be opened.".to_string());
+    }
+    if has_unsafe_url_chars(trimmed) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+    spawn_browser(trimmed)
+}
+
+/// Open a validated HTTPS URL (e.g. GitHub Actions workflow runs) in the default browser.
+pub fn open_external_url(url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs may be opened.".to_string());
+    }
+    if has_unsafe_url_chars(trimmed) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+    spawn_browser(trimmed)
 }
 
 fn parse_worktrees_porcelain(raw: &str) -> Vec<GitWorktreeInfo> {
@@ -1316,7 +1484,6 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
         }
     }
 
-    // Fallback for untracked files: show contents prefixed with `+ `.
     let full = root.join(&rel);
     if full.is_file() {
         let content = fs::read_to_string(&full)
@@ -1650,706 +1817,9 @@ fn query_git_status() -> Option<GitRepoInfo> {
     })
 }
 
-fn recent_apply_tx_ids(applies_dir: &Path) -> Vec<String> {
-    let Ok(read_dir) = fs::read_dir(applies_dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<(SystemTime, String)> = read_dir
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                return None;
-            }
-            let stem = path.file_stem()?.to_str()?.to_string();
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((modified, stem))
-        })
-        .collect();
-    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
-    entries.into_iter().take(10).map(|(_, id)| id).collect()
-}
-
-fn pack_manifest_to_json(pack: &StarterPack) -> Value {
-    let theme = &pack.theme;
-    let density = match theme.ergonomics.chat.density {
-        uiflow_core::ChatDensity::Compact => "compact",
-        uiflow_core::ChatDensity::Comfortable => "balanced",
-        uiflow_core::ChatDensity::Spacious => "relaxed",
-    };
-    json!({
-        "id": pack.id,
-        "name": theme.name,
-        "author": theme.author,
-        "tagline": format!("{} v{}", theme.name, theme.version),
-        "tokens": {
-            "bg": theme.tokens.background,
-            "surface": theme.tokens.surface,
-            "accent": theme.tokens.accent,
-            "secondary": theme.tokens.info,
-            "text": theme.tokens.foreground,
-            "muted": theme.tokens.muted_foreground,
-        },
-        "typography": {
-            "fontFamily": theme.typography.mono_family,
-            "fontSize": theme.typography.mono_size_px,
-            "lineHeight": theme.typography.line_height,
-        },
-        "ergonomics": {
-            "density": density,
-            "tabWidth": theme.ergonomics.editor.tab_width,
-            "terminalPadding": theme.ergonomics.terminal.padding_x_px,
-        },
-        "effects": {
-            "scanlines": !theme.shaders.is_empty(),
-            "glow": false,
-            "wallpaperTint": theme.wallpaper.kind != uiflow_core::WallpaperKind::None,
-            "blur": theme.wallpaper.blur_px > 0.0,
-            "intensity": 0.35,
-        }
-    })
-}
-
-/// Real environment scan: all 17 FormaDeck adapters + extended dev tools + packs.
-pub async fn detect_environment() -> Result<EnvironmentSnapshot, String> {
-    let env = runtime_env()?;
-    let doc = run_doctor(&env)
-        .await
-        .map_err(|err| format!("Environment scan failed: {err}"))?;
-
-    let items = doc
-        .pointer("/adapters/items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut tools = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let display_name = item
-            .get("display_name")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-        let kind = item
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("tool")
-            .to_string();
-        let raw_detected = item
-            .get("detected")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        // For CLI coding agents, require the actual executable on PATH (or Codex
-        // Desktop package) so leftover config folders don't report fake connections.
-        let (detected, status_detail) = match id.as_str() {
-            "claude-code" => {
-                let has_bin = find_binary_on_path(&["claude"]).is_some();
-                if has_bin {
-                    (true, "CLI installed · hooks & statusline ready".to_string())
-                } else if raw_detected {
-                    (false, "Config folder found, but `claude` CLI not on PATH".to_string())
-                } else {
-                    (false, "Not installed".to_string())
-                }
-            }
-            "codex-cli" => {
-                let has_bin = find_binary_on_path(&["codex"]).is_some();
-                let has_desktop = has_codex_desktop_package();
-                if has_bin && has_desktop {
-                    (true, "Codex CLI & Desktop installed · hooks synced".to_string())
-                } else if has_bin {
-                    (true, "Codex CLI installed · hooks synced".to_string())
-                } else if has_desktop {
-                    (true, "Codex Desktop installed · hooks synced".to_string())
-                } else if raw_detected {
-                    (false, "Config folder found, but Codex binary not found".to_string())
-                } else {
-                    (false, "Not installed".to_string())
-                }
-            }
-            "gemini-cli" => {
-                let has_bin = find_binary_on_path(&["gemini"]).is_some();
-                if has_bin {
-                    (true, "CLI installed · custom theme & hooks ready".to_string())
-                } else if raw_detected {
-                    (false, "~/.gemini found (Antigravity data), `gemini` CLI not on PATH".to_string())
-                } else {
-                    (false, "Not installed".to_string())
-                }
-            }
-            "opencode" => {
-                let has_bin = find_binary_on_path(&["opencode"]).is_some();
-                let has_rune = std::env::var_os("APPDATA")
-                    .map(|a| PathBuf::from(a).join("rune-opencode.stable").is_dir())
-                    .unwrap_or(false);
-                let has_oc_json = user_home_dir()
-                    .map(|h| h.join(".config").join("opencode").join("opencode.json").is_file())
-                    .unwrap_or(false);
-                if has_bin || has_rune || has_oc_json {
-                    (
-                        true,
-                        if has_rune {
-                            "Rune / OpenCode Desktop detected · opencode.json & themes synced".to_string()
-                        } else {
-                            "CLI/config detected · theme & plugin ready".to_string()
-                        },
-                    )
-                } else if raw_detected {
-                    (false, "Config folder found, but OpenCode not installed".to_string())
-                } else {
-                    (false, "Not installed".to_string())
-                }
-            }
-            "freebuff" => {
-                let has_bin = find_binary_on_path(&["freebuff"]).is_some();
-                if has_bin {
-                    (true, "CLI installed · theme export & hooks ready".to_string())
-                } else if raw_detected {
-                    (false, "Config folder found, but `freebuff` CLI not on PATH".to_string())
-                } else {
-                    (false, "Not installed".to_string())
-                }
-            }
-            _ => {
-                let detail = if raw_detected {
-                    "Detected & synced".to_string()
-                } else {
-                    "Not detected".to_string()
-                };
-                (raw_detected, detail)
-            }
-        };
-
-        tools.push(DetectedToolInfo {
-            config_path: default_config_path_hint(&id),
-            capabilities: tool_capabilities_hint(&id).to_string(),
-            status_detail,
-            id,
-            display_name,
-            kind,
-            detected,
-        });
-    }
-
-    // Append universal native CLI / editor / OS targets (Git, PowerShell, Docker,
-    // lazygit, lazydocker, gh, Starship, Aider, Warp, fzf, JetBrains, Obsidian, Windows OS).
-    let (universal_tools, electron_apps) = tauri::async_runtime::spawn_blocking(|| {
-        (
-            crate::universal::detect_universal_tools(),
-            crate::electron_cdp::detect_electron_apps(),
-        )
-    })
-    .await
-    .map_err(|err| format!("Universal scan failed: {err}"))?;
-
-    for u in universal_tools {
-        tools.push(DetectedToolInfo {
-            id: u.id,
-            display_name: u.display_name,
-            kind: u.kind,
-            detected: u.detected,
-            config_path: u.config_path,
-            capabilities: u.capabilities,
-            status_detail: u.status_detail,
-        });
-    }
-
-    let detected_count = tools.iter().filter(|t| t.detected).count();
-    let total_count = tools.len();
-    let active_pack_id = doc
-        .pointer("/active_pack/pack_id")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string());
-
-    let loaded_packs = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
-    let packs = loaded_packs.iter().map(pack_manifest_to_json).collect();
-
-    let (running, docker_installed, git_installed, gh_installed, lazygit_installed, git_info, docker_containers) =
-        tauri::async_runtime::spawn_blocking(|| {
-            let running = detect_running_process_names();
-            let docker_installed = command_exists("docker");
-            let git_installed = command_exists("git");
-            let gh_installed = command_exists("gh");
-            let lazygit_installed = command_exists("lazygit");
-            let git_info = query_git_status();
-            let docker_containers = if docker_installed && running.contains("Docker") {
-                query_docker_containers()
-            } else {
-                Vec::new()
-            };
-            (
-                running,
-                docker_installed,
-                git_installed,
-                gh_installed,
-                lazygit_installed,
-                git_info,
-                docker_containers,
-            )
-        })
-        .await
-        .map_err(|err| format!("Telemetry scan failed: {err}"))?;
-
-    let extended_tools = vec![
-        ExtendedToolInfo {
-            id: "ext.docker".into(),
-            name: "Docker".into(),
-            kind: "container".into(),
-            installed: docker_installed,
-            running: running.contains("Docker") || !docker_containers.is_empty(),
-            detail: if !docker_installed {
-                "Not installed".into()
-            } else if !docker_containers.is_empty() {
-                format!("Running · {} container(s) active", docker_containers.len())
-            } else if running.contains("Docker") {
-                "Running · 0 containers active".into()
-            } else {
-                "Installed · Docker Desktop engine stopped".into()
-            },
-        },
-        ExtendedToolInfo {
-            id: "ext.git".into(),
-            name: "Git".into(),
-            kind: "vcs".into(),
-            installed: git_installed,
-            running: git_info.is_some(),
-            detail: match git_info {
-                Some(g) => format!("branch {} · {} changed", g.branch, g.changed_files),
-                None if git_installed => "Installed".into(),
-                None => "Not installed".into(),
-            },
-        },
-        ExtendedToolInfo {
-            id: "ext.gh".into(),
-            name: "GitHub CLI".into(),
-            kind: "vcs".into(),
-            installed: gh_installed,
-            running: false,
-            detail: if gh_installed {
-                "Installed (gh)".into()
-            } else {
-                "Not installed".into()
-            },
-        },
-        ExtendedToolInfo {
-            id: "ext.lazygit".into(),
-            name: "lazygit".into(),
-            kind: "vcs".into(),
-            installed: lazygit_installed,
-            running: running.contains("lazygit"),
-            detail: if lazygit_installed {
-                "Installed".into()
-            } else {
-                "Not installed".into()
-            },
-        },
-    ];
-
-    let recent_tx_ids = recent_apply_tx_ids(&env.paths.uiflow_home().join("state").join("applies"));
-
-    Ok(EnvironmentSnapshot {
-        uiflow_home: env.paths.uiflow_home().display().to_string(),
-        bundled_packs_dir: env.bundled_packs_dir.display().to_string(),
-        active_pack_id,
-        detected_count,
-        total_count,
-        tools,
-        extended_tools,
-        electron_apps,
-        packs,
-        recent_tx_ids,
-    })
-}
-
-/// Live running dev apps, terminal tasks, Antigravity/Codex sessions, Docker containers,
-/// Git status, and live hook events for the Edge Drawer & Companion.
-pub fn live_activity(runtime: &BridgeRuntime) -> LiveActivitySnapshot {
-    let now = SystemTime::now();
-    let running_apps: Vec<String> = detect_running_process_names().into_iter().collect();
-    let terminal_tasks = query_live_terminal_tasks();
-    let mut agent_sessions = Vec::new();
-    if let Some(home) = user_home_dir() {
-        agent_sessions.extend(scan_antigravity_sessions(&home, now));
-        agent_sessions.extend(scan_codex_sessions(&home, now));
-    }
-    agent_sessions.sort_by_key(|s| s.updated_secs_ago);
-    let docker_containers =
-        if find_binary_on_path(&["docker"]).is_some() && running_apps.iter().any(|a| a == "Docker")
-        {
-            query_docker_containers()
-        } else {
-            Vec::new()
-        };
-    let listening_ports = query_listening_dev_ports();
-    let git = query_git_status();
-    let secs = now
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    LiveActivitySnapshot {
-        running_apps,
-        terminal_tasks,
-        agent_sessions,
-        docker_containers,
-        listening_ports,
-        git,
-        recent_events: runtime.recent_events(),
-        pending_escalations: runtime.pending_escalations(),
-        checked_at: secs.to_string(),
-    }
-}
-
-fn is_light_hex_bg(hex: &str) -> bool {
-    let s = hex.trim().trim_start_matches('#');
-    if s.len() < 6 {
-        return false;
-    }
-    let Ok(r) = u8::from_str_radix(&s[0..2], 16) else {
-        return false;
-    };
-    let Ok(g) = u8::from_str_radix(&s[2..4], 16) else {
-        return false;
-    };
-    let Ok(b) = u8::from_str_radix(&s[4..6], 16) else {
-        return false;
-    };
-    let lum = (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64) / 255.0;
-    lum > 0.55
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    if !src.is_dir() {
-        return Ok(());
-    }
-    fs::create_dir_all(dst).map_err(|err| format!("Failed creating dir {}: {err}", dst.display()))?;
-    for entry in fs::read_dir(src).map_err(|err| format!("Failed reading dir {}: {err}", src.display()))? {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else if from.is_file() {
-            fs::copy(&from, &to)
-                .map_err(|err| format!("Failed copying {} -> {}: {err}", from.display(), to.display()))?;
-        }
-    }
-    Ok(())
-}
-
-/// Materialize a custom pack JSON from the Editor into a temp pack dir based on
-/// the nearest bundled pack manifest so all three manifests (`theme.v1.json`,
-/// `workflow.v1.json`, `avatar.v1.json`) share the exact same pack id and every
-/// referenced relative asset is present.
-fn materialize_custom_pack(env: &RuntimeEnv, input: &CustomPackInput) -> Result<PathBuf, String> {
-    let loaded = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
-    let base = loaded
-        .iter()
-        .find(|p| p.id == input.id || (input.id == "cozy-matcha" && p.id == "cozy-matcha-lofi"))
-        .or_else(|| loaded.first())
-        .ok_or_else(|| "No base pack found to build custom manifest".to_string())?;
-
-    let mut theme = base.theme.clone();
-    theme.id = input.id.clone();
-    theme.name = input.name.clone();
-    theme.appearance = if is_light_hex_bg(&input.bg) {
-        uiflow_core::AppearanceMode::Light
-    } else {
-        uiflow_core::AppearanceMode::Dark
-    };
-    theme.tokens.background = input.bg.clone();
-    theme.tokens.surface = input.surface.clone();
-    theme.tokens.accent = input.accent.clone();
-    theme.tokens.info = input.secondary.clone();
-    theme.tokens.foreground = input.text.clone();
-    theme.tokens.muted_foreground = input.muted.clone();
-    theme.typography.mono_family = input.font_family.clone();
-    theme.typography.mono_size_px = input.font_size;
-    theme.typography.line_height = input.line_height;
-    theme.ergonomics.chat.density = match input.density.as_str() {
-        "compact" => uiflow_core::ChatDensity::Compact,
-        "relaxed" => uiflow_core::ChatDensity::Spacious,
-        _ => uiflow_core::ChatDensity::Comfortable,
-    };
-    theme.ergonomics.editor.tab_width = input.tab_width.clamp(1, 8) as u8;
-    theme.ergonomics.terminal.padding_x_px = input.terminal_padding.min(48) as u16;
-    if theme.companion.avatar_id.is_some() {
-        theme.companion.avatar_id = Some(input.id.clone());
-    }
-
-    // Align workflow & avatar ids with theme.id so StarterPack::load_dir passes.
-    let mut workflow = base.workflow.clone();
-    workflow.id = input.id.clone();
-    workflow.name = input.name.clone();
-    for mode in &mut workflow.modes {
-        if mode.theme_id.as_deref() == Some(base.id.as_str()) {
-            mode.theme_id = Some(input.id.clone());
-        }
-        if mode.avatar_id.as_deref() == Some(base.id.as_str()) {
-            mode.avatar_id = Some(input.id.clone());
-        }
-        for action in mode.enter_actions.iter_mut().chain(mode.exit_actions.iter_mut()) {
-            if let uiflow_core::WorkflowAction::ApplyTheme { theme_id } = action {
-                if theme_id == &base.id {
-                    *theme_id = input.id.clone();
-                }
-            }
-        }
-    }
-
-    // `clawd_theme` avatars validate an exact match against the imported theme.json
-    // (including id/name), so when materializing a renamed custom pack based on one,
-    // reuse a lightweight non-clawd avatar template (e.g. minimal-ink's vector_lottie).
-    let avatar_base = if input.id != base.id
-        && matches!(base.avatar.format, uiflow_core::AvatarFormat::ClawdTheme { .. })
-    {
-        loaded
-            .iter()
-            .find(|p| !matches!(p.avatar.format, uiflow_core::AvatarFormat::ClawdTheme { .. }))
-            .unwrap_or(base)
-    } else {
-        base
-    };
-    let mut avatar = avatar_base.avatar.clone();
-    avatar.id = input.id.clone();
-    avatar.name = input.name.clone();
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let dir = env
-        .paths
-        .uiflow_home()
-        .join("tmp")
-        .join(format!("custom-{}-{stamp}", input.id.replace(['/', '\\'], "-")));
-    fs::create_dir_all(&dir).map_err(|err| format!("Failed creating temp pack dir: {err}"))?;
-
-    // Copy asset subdirectories referenced by avatar.v1.json and theme.v1.json.
-    let av_src_dir = avatar_base.root.join("avatars");
-    if av_src_dir.is_dir() {
-        copy_dir_recursive(&av_src_dir, &dir.join("avatars"))?;
-    }
-    for sub in ["wallpapers", "shaders"] {
-        let src = base.root.join(sub);
-        if src.is_dir() {
-            copy_dir_recursive(&src, &dir.join(sub))?;
-        }
-    }
-
-    let theme_bytes = serde_json::to_vec_pretty(&theme)
-        .map_err(|err| format!("Failed serializing custom theme: {err}"))?;
-    fs::write(dir.join("theme.v1.json"), theme_bytes)
-        .map_err(|err| format!("Failed writing theme.v1.json: {err}"))?;
-
-    let wf_bytes = serde_json::to_vec_pretty(&workflow)
-        .map_err(|err| format!("Failed serializing custom workflow: {err}"))?;
-    fs::write(dir.join("workflow.v1.json"), wf_bytes)
-        .map_err(|err| format!("Failed writing workflow.v1.json: {err}"))?;
-
-    let av_bytes = serde_json::to_vec_pretty(&avatar)
-        .map_err(|err| format!("Failed serializing custom avatar: {err}"))?;
-    fs::write(dir.join("avatar.v1.json"), av_bytes)
-        .map_err(|err| format!("Failed writing avatar.v1.json: {err}"))?;
-
-    Ok(dir)
-}
-
-fn build_apply_options(dry_run: bool, enabled_tool_ids: Option<Vec<String>>) -> ApplyOptions {
-    ApplyOptions {
-        dry_run,
-        headless: false,
-        target_filter: enabled_tool_ids
-            .map(|list| list.into_iter().collect::<HashSet<String>>()),
-    }
-}
-
-/// Real dry-run diff preview across enabled, detected dev tools.
-pub async fn preview_diff(
-    pack_spec: String,
-    custom_pack: Option<CustomPackInput>,
-    enabled_tool_ids: Option<Vec<String>>,
-) -> Result<ApplyReport, String> {
-    let env = runtime_env()?;
-    let temp_dir = match custom_pack.as_ref() {
-        Some(custom) => Some(materialize_custom_pack(&env, custom)?),
-        None => None,
-    };
-    let spec = temp_dir
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or(pack_spec);
-    let opts = build_apply_options(true, enabled_tool_ids);
-    let result = app_apply_pack(&env, &spec, &opts)
-        .await
-        .map_err(|err| format!("Diff preview failed: {err}"));
-    if let Some(dir) = temp_dir {
-        let _ = fs::remove_dir_all(dir);
-    }
-    result
-}
-
-/// Real transactional apply that actually writes themed configs for selected detected tools,
-/// updates universal CLI/OS targets (Git, PowerShell, Docker, gh, lazygit, JetBrains, OS sync),
-/// and hot-swaps every CDP-connected Electron desktop app live.
-pub async fn apply_pack(
-    pack_spec: String,
-    custom_pack: Option<CustomPackInput>,
-    enabled_tool_ids: Option<Vec<String>>,
-    skin_store: Option<&crate::window_skin::WindowSkinStore>,
-    remap_store: Option<&crate::color_remap::ColorRemapStore>,
-) -> Result<ApplyReport, String> {
-    let _guard = apply_mutex().lock().await;
-    let env = runtime_env()?;
-    let temp_dir = match custom_pack.as_ref() {
-        Some(custom) => Some(materialize_custom_pack(&env, custom)?),
-        None => None,
-    };
-    let spec = temp_dir
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| pack_spec.clone());
-    let filter_set = enabled_tool_ids
-        .as_ref()
-        .map(|list| list.iter().cloned().collect::<HashSet<String>>());
-    let opts = build_apply_options(false, enabled_tool_ids);
-
-    // Load the resolved theme manifest so universal & CDP layers get identical tokens.
-    let active_theme = uiflow_app::packs::resolve_pack(&spec, &env.paths, &env.bundled_packs_dir)
-        .ok()
-        .map(|p| p.theme);
-
-    let mut result = app_apply_pack(&env, &spec, &opts)
-        .await
-        .map_err(|err| format!("Apply failed: {err}"));
-
-    if let (Ok(report), Some(theme)) = (&mut result, active_theme.as_ref()) {
-        if let Some(store) = skin_store {
-            store.apply_theme(theme);
-        }
-        if let Some(store) = remap_store {
-            store.apply_theme(theme);
-        }
-        let theme_clone = theme.clone();
-        let uni_filter = filter_set.clone();
-        let sync_os = uni_filter
-            .as_ref()
-            .map(|s| s.contains("uni.windows-os"))
-            .unwrap_or(true);
-        if let Ok((uni_summary, cdp_updated)) = tauri::async_runtime::spawn_blocking(move || {
-            let uni = crate::universal::apply_universal_targets(
-                &theme_clone,
-                uni_filter.as_ref(),
-                sync_os,
-            );
-            let cdp = crate::electron_cdp::inject_all_connected(&theme_clone);
-            (uni, cdp)
-        })
-        .await
-        {
-            report.files_written.extend(uni_summary.files_written);
-            report.files_written.extend(cdp_updated);
-            if !report.files_written.is_empty() {
-                report.changed = true;
-            }
-        }
-    }
-
-    if let Some(dir) = temp_dir {
-        let _ = fs::remove_dir_all(dir);
-    }
-    result
-}
-
-/// Launch an installed Electron desktop app with loopback CDP enabled and inject the active pack.
-pub fn launch_themed_app(app_id: String) -> Result<String, String> {
-    let env = runtime_env()?;
-    let active_id = uiflow_app::state::read_active_pack(&env.paths)
-        .ok()
-        .flatten()
-        .map(|a| a.pack_id)
-        .unwrap_or_else(|| "cyberdeck-kuro".to_string());
-    let loaded = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
-    let theme = loaded
-        .iter()
-        .find(|p| p.id == active_id)
-        .or_else(|| loaded.first())
-        .ok_or_else(|| "No theme pack available to inject.".to_string())?
-        .theme
-        .clone();
-    crate::electron_cdp::launch_electron_app_themed(&app_id, &theme)
-}
-
-/// Return the official `codex-theme-v1:{...}` full-color import string for the active pack.
-pub fn get_codex_theme_string() -> Result<String, String> {
-    if let Some(home) = user_home_dir() {
-        let saved = home
-            .join(".codex")
-            .join("themes")
-            .join("formadeck-desktop.codex-theme");
-        if saved.is_file() {
-            if let Ok(raw) = fs::read_to_string(&saved) {
-                let trimmed = raw.trim().to_string();
-                if trimmed.starts_with("codex-theme-v1:") {
-                    return Ok(trimmed);
-                }
-            }
-        }
-    }
-    let env = runtime_env()?;
-    let active_id = uiflow_app::state::read_active_pack(&env.paths)
-        .ok()
-        .flatten()
-        .map(|a| a.pack_id)
-        .unwrap_or_else(|| "cyberdeck-kuro".to_string());
-    let loaded = load_available_packs(&env.bundled_packs_dir, &env.paths.packs_dir());
-    let theme = loaded
-        .iter()
-        .find(|p| p.id == active_id)
-        .or_else(|| loaded.first())
-        .ok_or_else(|| "No theme pack available.".to_string())?
-        .theme
-        .clone();
-    Ok(crate::universal::render_codex_desktop_theme_v1(&theme))
-}
-
-/// Real rollback of the newest (or given) apply transaction.
-pub async fn undo_apply(tx_id: Option<String>) -> Result<UndoReport, String> {
-    let _guard = apply_mutex().lock().await;
-    let env = runtime_env()?;
-    let audit = uiflow_control::audit::AuditService::with_ledger(env.paths.audit_ledger()).ok();
-    undo_transaction(&env, audit.as_ref(), &cli_actor(), tx_id.as_deref())
-        .await
-        .map_err(|err| format!("Undo failed: {err}"))
-}
-
-/// Reset a single detected dev tool back to its original unmanaged configuration.
-pub async fn reset_tool(tool_id: String) -> Result<(), String> {
-    let bundle = AdapterBundle::discover_all();
-    let all = bundle
-        .terminals
-        .into_iter()
-        .chain(bundle.editors)
-        .chain(bundle.agents);
-    for adapter in all {
-        if adapter.id() == tool_id {
-            return adapter
-                .reset()
-                .await
-                .map_err(|err| format!("Reset failed for {tool_id}: {err}"));
-        }
-    }
-    Err(format!("Adapter '{tool_id}' not found"))
-}
-
 /// Start an embedded loopback control API (`127.0.0.1:17777`) when no external
 /// `uiflowd` is already bound there, storing live hook events and forwarding them
-/// to all Studio & overlay windows via Tauri events.
+/// to the Edge Rail via Tauri events.
 pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
@@ -2360,10 +1830,7 @@ pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
             return;
         };
         rt.block_on(async move {
-            let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .canonicalize()
-                .ok()
+            let workspace = default_repo_root()
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let plane = Arc::new(ControlPlane::local_default(workspace));
             runtime.set_plane(Arc::clone(&plane));
@@ -2371,7 +1838,6 @@ pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
 
             let Ok(_handle) = uiflow_control::serve_default_control_api(Arc::clone(&plane)).await
             else {
-                // Another daemon (e.g. uiflowd) already owns 127.0.0.1:17777 — fine.
                 return;
             };
 
@@ -2404,158 +1870,6 @@ pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_custom_input(id: &str, name: &str, bg: &str, surface: &str, accent: &str) -> CustomPackInput {
-        CustomPackInput {
-            id: id.to_string(),
-            name: name.to_string(),
-            tagline: Some("Test tagline".to_string()),
-            bg: bg.to_string(),
-            surface: surface.to_string(),
-            accent: accent.to_string(),
-            secondary: "#5eead4".to_string(),
-            text: if is_light_hex_bg(bg) { "#1e211d" } else { "#e6edf3" }.to_string(),
-            muted: "#7a828f".to_string(),
-            font_family: "JetBrains Mono".to_string(),
-            font_size: 13.5,
-            line_height: 1.55,
-            density: "balanced".to_string(),
-            tab_width: 4,
-            terminal_padding: 12,
-        }
-    }
-
-    fn temp_runtime_env(tag: &str) -> (PathBuf, RuntimeEnv) {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("formadeck-bridge-test-{tag}-{stamp}"));
-        let uiflow_home = root.join(".uiflow");
-        fs::create_dir_all(&uiflow_home).unwrap();
-        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../packs");
-        let mut env = RuntimeEnv::discover(Some(&uiflow_home), None, Some(&bundled))
-            .expect("discover temp env");
-        env.adapter_dirs.home = root.clone();
-        env.adapter_dirs.app_data = root.join("AppData").join("Roaming");
-        env.adapter_dirs.local_app_data = root.join("AppData").join("Local");
-        env.adapter_dirs.config_home = root.join(".config");
-        (root, env)
-    }
-
-    #[test]
-    fn materialize_custom_pack_aligns_all_manifest_ids() {
-        let (root, env) = temp_runtime_env("materialize");
-        let cases = vec![
-            sample_custom_input("cozy-matcha", "Cozy Matcha", "#f4f1ea", "#ebe6da", "#4e7c59"),
-            sample_custom_input("nord-frost", "Nord Frost", "#2e3440", "#3b4252", "#88c0d0"),
-            sample_custom_input("solar-paper", "Solar Paper", "#fdf6e3", "#eee8d5", "#268bd2"),
-            sample_custom_input("custom-neon-test", "Custom Neon", "#0b0d11", "#141824", "#7c8cff"),
-        ];
-        for input in cases {
-            let dir = materialize_custom_pack(&env, &input).expect("materialize");
-            let pack = StarterPack::load_dir(&dir).expect("StarterPack::load_dir");
-            assert_eq!(pack.id, input.id);
-            assert_eq!(pack.theme.id, input.id);
-            assert_eq!(pack.workflow.id, input.id);
-            assert_eq!(pack.avatar.id, input.id);
-            let expected_light = matches!(input.id.as_str(), "cozy-matcha" | "solar-paper");
-            assert_eq!(
-                pack.theme.appearance == uiflow_core::AppearanceMode::Light,
-                expected_light,
-                "appearance mismatch for {}",
-                input.id
-            );
-            let _ = fs::remove_dir_all(&dir);
-        }
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[tokio::test]
-    async fn apply_and_undo_all_bundled_and_custom_packs_isolated() {
-        let (root, env) = temp_runtime_env("apply-undo");
-
-        // Set up isolated fake VS Code, Antigravity, Windows Terminal, Codex, and Gemini configs.
-        let vscode_settings = env.adapter_dirs.app_data.join("Code").join("User").join("settings.json");
-        let ag_settings = env.adapter_dirs.app_data.join("Antigravity").join("User").join("settings.json");
-        let wt_settings = env
-            .adapter_dirs
-            .local_app_data
-            .join("Packages")
-            .join("Microsoft.WindowsTerminal_8wekyb3d8bbwe")
-            .join("LocalState")
-            .join("settings.json");
-        let codex_cfg = env.adapter_dirs.home.join(".codex").join("config.toml");
-        let gemini_cfg = env.adapter_dirs.home.join(".gemini").join("settings.json");
-
-        for p in [&vscode_settings, &ag_settings, &wt_settings, &codex_cfg, &gemini_cfg] {
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-        }
-        fs::write(&vscode_settings, "{\n  \"editor.tabSize\": 2\n}\n").unwrap();
-        fs::write(&ag_settings, "{\n  \"editor.tabSize\": 2\n}\n").unwrap();
-        fs::write(&wt_settings, "{\n  \"profiles\": { \"defaults\": {}, \"list\": [] },\n  \"schemes\": []\n}\n").unwrap();
-        fs::write(&codex_cfg, "model = \"gpt-5\"\n").unwrap();
-        fs::write(&gemini_cfg, "{\n}\n").unwrap();
-
-        let mut only_isolated_targets = HashSet::new();
-        only_isolated_targets.insert("editor.vscode".to_string());
-        only_isolated_targets.insert("editor.antigravity".to_string());
-        only_isolated_targets.insert("terminal.windows-terminal".to_string());
-        let opts = ApplyOptions {
-            dry_run: false,
-            headless: true,
-            target_filter: Some(only_isolated_targets),
-        };
-
-        // 1) Apply all bundled packs.
-        for pack_id in [
-            "cyberdeck-kuro",
-            "cozy-matcha-lofi",
-            "minimal-ink",
-            "anime-sakura",
-            "retro-amber-crt",
-        ] {
-            let report = app_apply_pack(&env, pack_id, &opts).await.expect("bundled apply");
-            assert_eq!(report.pack_id, pack_id);
-        }
-
-        // 2) Apply custom packs (including the exact cozy-matcha case that failed before).
-        let mut last_tx = None;
-        for input in [
-            sample_custom_input("cozy-matcha", "Cozy Matcha", "#f4f1ea", "#ebe6da", "#4e7c59"),
-            sample_custom_input("nord-frost", "Nord Frost", "#2e3440", "#3b4252", "#88c0d0"),
-            sample_custom_input("solar-paper", "Solar Paper", "#fdf6e3", "#eee8d5", "#268bd2"),
-        ] {
-            let dir = materialize_custom_pack(&env, &input).expect("materialize");
-            let report = app_apply_pack(&env, &dir.display().to_string(), &opts)
-                .await
-                .expect("custom apply");
-            assert_eq!(report.pack_id, input.id);
-            last_tx = report.tx_id;
-            let _ = fs::remove_dir_all(&dir);
-        }
-
-        // Verify instant colorCustomizations were actually written to Antigravity & VS Code.
-        let ag_after = fs::read_to_string(&ag_settings).unwrap();
-        let vs_after = fs::read_to_string(&vscode_settings).unwrap();
-        let wt_after = fs::read_to_string(&wt_settings).unwrap();
-        assert!(ag_after.contains("workbench.colorCustomizations"));
-        assert!(ag_after.contains("FormaDeck Solar Paper"));
-        assert!(vs_after.contains("workbench.colorCustomizations"));
-        assert!(wt_after.contains("\"name\": \"FormaDeck\""));
-        assert!(wt_after.to_lowercase().contains("#fdf6e3"));
-
-        // Verify undo rolls back cleanly without error and restores pre-image.
-        let audit = uiflow_control::audit::AuditService::with_ledger(env.paths.audit_ledger()).ok();
-        let undo = undo_transaction(&env, audit.as_ref(), &cli_actor(), last_tx.as_deref())
-            .await
-            .expect("undo");
-        assert!(undo.tx_id == last_tx.unwrap());
-        let ag_undone = fs::read_to_string(&ag_settings).unwrap();
-        assert!(ag_undone.contains("FormaDeck Nord Frost") || !ag_undone.contains("FormaDeck Solar Paper"));
-
-        let _ = fs::remove_dir_all(&root);
-    }
 
     #[test]
     fn parse_antigravity_and_codex_session_tails() {
@@ -2591,11 +1905,62 @@ mod tests {
     }
 
     #[test]
-    fn open_local_url_rejects_non_loopback() {
+    fn open_local_and_external_url_guards() {
         assert!(open_local_url("https://example.com".to_string()).is_err());
         assert!(open_local_url("http://127.0.0.1:3000 & calc".to_string()).is_err());
         assert!(open_local_url("file:///c:/windows".to_string()).is_err());
         assert!(open_local_url("http://127.0.0.1:3000;ls".to_string()).is_err());
+
+        assert!(open_external_url("http://github.com".to_string()).is_err());
+        assert!(open_external_url("https://github.com/a/b & calc".to_string()).is_err());
+        assert!(open_external_url("javascript:alert(1)".to_string()).is_err());
+    }
+
+    #[test]
+    fn detect_deploy_targets_finds_providers() {
+        let base = std::env::temp_dir().join(format!(
+            "formadeck-deploy-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(base.join(".github").join("workflows")).unwrap();
+        fs::write(base.join("vercel.json"), "{}").unwrap();
+        fs::write(base.join("Dockerfile"), "FROM scratch\n").unwrap();
+        fs::write(base.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+
+        let found = detect_deploy_targets(&base);
+        let providers: Vec<&str> = found.iter().map(|t| t.provider.as_str()).collect();
+        assert!(providers.contains(&"Vercel"));
+        assert!(providers.contains(&"Docker"));
+        assert!(providers.contains(&"GitHub Actions"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn list_projects_discovers_git_repos_cleanly() {
+        let base = std::env::temp_dir().join(format!(
+            "formadeck-projects-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let alpha = base.join("alpha");
+        let beta = base.join("beta");
+        fs::create_dir_all(alpha.join(".git")).unwrap();
+        fs::create_dir_all(&beta).unwrap();
+
+        let found = discover_projects_in(std::slice::from_ref(&base), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "alpha");
+        assert!(found[0].is_git);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2604,8 +1969,8 @@ mod tests {
             "{\"type\":\"session_meta\",\"summary\":\"ignore me\"}\n",
             "{\"type\":\"turn_context\",\"summary\":\"ignore too\"}\n",
             "{\"role\":\"user\",\"content\":\"Fix the sidebar tabs\",\"timestamp\":\"2026-12-26T14:01:02Z\"}\n",
-            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated OrchestratorPanel\",\"timestamp\":\"2026-12-26T14:01:15Z\"}\n",
-            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated OrchestratorPanel\",\"timestamp\":\"2026-12-26T14:01:16Z\"}\n",
+            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated CommandRail\",\"timestamp\":\"2026-12-26T14:01:15Z\"}\n",
+            "{\"tool_name\":\"edit_file\",\"toolSummary\":\"Updated CommandRail\",\"timestamp\":\"2026-12-26T14:01:16Z\"}\n",
             "{\"payload\":{\"role\":\"assistant\",\"message\":\"All checks passing\"},\"timestamp\":\"2026-12-26T14:01:30Z\"}\n"
         );
         let parsed = parse_transcript_tail(raw, 10);
@@ -2614,7 +1979,7 @@ mod tests {
         assert_eq!(parsed[0].text, "Fix the sidebar tabs");
         assert_eq!(parsed[0].time, "14:01:02");
         assert_eq!(parsed[1].role, "edit_file");
-        assert_eq!(parsed[1].text, "Updated OrchestratorPanel");
+        assert_eq!(parsed[1].text, "Updated CommandRail");
         assert_eq!(parsed[2].role, "assistant");
         assert_eq!(parsed[2].text, "All checks passing");
     }
@@ -2656,7 +2021,6 @@ mod tests {
         run_git(&["add", "-A"]);
         run_git(&["commit", "-m", "initial commit"]);
 
-        // Edit tracked file and verify diff + numstat counts.
         fs::write(&file, "line one\nline two updated\nline three\n").unwrap();
         let details = git_details(Some(repo_s.clone())).expect("git details");
         assert_eq!(details.branch, "main");
@@ -2673,14 +2037,12 @@ mod tests {
         assert!(diff.contains("+line three"));
         assert!(git_file_diff(Some(repo_s.clone()), "../secret.txt".to_string()).is_err());
 
-        // Create and remove a sibling worktree safely.
         let wt = git_create_worktree(Some(repo_s.clone()), "feat/test-wt".to_string())
             .expect("create worktree");
         assert_eq!(wt.branch, "feat/test-wt");
         assert!(!wt.is_main);
         assert!(PathBuf::from(&wt.path).is_dir());
 
-        // Refuse removing main worktree.
         assert!(git_remove_worktree(Some(repo_s.clone()), repo_s.clone()).is_err());
 
         let details_wt = git_details(Some(repo_s.clone())).expect("details with wt");
