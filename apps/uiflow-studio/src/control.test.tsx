@@ -6,24 +6,28 @@ import { streamChat } from "./lib/chat";
 import { outcome } from "./lib/control";
 import { ReviewHandoff } from "./components/Handoff";
 
-vi.mock("./lib/chat", () => ({ installedAgents: async () => ["codex"], streamChat: vi.fn() }));
+vi.mock("./lib/chat", () => ({ installedAgents: async () => ["codex", "claude"], streamChat: vi.fn() }));
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
 
 it("routes replies to the originating session even with another thread selected", async () => {
   const chat = vi.mocked(streamChat);
-  chat.mockImplementationOnce(async (_,__,___,____,send) => send({session:"original",delta:"Which branch?"}));
-  render(<App/>);
+  chat.mockImplementationOnce(async (_, __, ___, ____, send) =>
+    send({ session: "original", delta: "Which branch?" }),
+  );
+  render(<App />);
   fireEvent.click(screen.getByTestId("edge-handle"));
-  const inbox = screen.getByTestId("rail-tab-tasks");
-  expect(inbox).toHaveAttribute("aria-selected","true");
   fireEvent.click(screen.getByText(/New task/));
-  fireEvent.change(screen.getByLabelText("Runtime limit"),{target:{value:"600"}});
-  fireEvent.change(screen.getByPlaceholderText("Describe the task…"),{target:{value:"Review changes"}});
+  fireEvent.change(screen.getByLabelText("Runtime limit"), { target: { value: "600" } });
+  fireEvent.change(screen.getByPlaceholderText("Describe the task…"), {
+    target: { value: "Review changes" },
+  });
   fireEvent.click(screen.getByText("Run Task"));
   await screen.findByText("Which branch?");
-  fireEvent.click(screen.getByText("New"));
-  fireEvent.click(inbox);
-  fireEvent.change(await screen.findByLabelText("Reply to codex"),{target:{value:"current"}});
+  // Open a fresh chat thread while the question stays pinned in the attention queue.
+  fireEvent.click(screen.getByText("New chat"));
+  expect(await screen.findByTestId("chat-detail")).toBeVisible();
+  expect(screen.getByTestId("attention-queue")).toBeVisible();
+  fireEvent.change(await screen.findByLabelText("Reply to codex"), { target: { value: "current" } });
   fireEvent.click(screen.getByText(/Send reply/));
   await waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
   expect(chat.mock.calls[1][3]).toBe("original");
@@ -31,13 +35,72 @@ it("routes replies to the originating session even with another thread selected"
   expect(chat.mock.calls[1][5].timeout).toBe(600);
 });
 
+it("keeps per-chat drafts isolated and focus-locked across simultaneous questions", async () => {
+  const chat = vi.mocked(streamChat);
+  chat
+    .mockImplementationOnce(async (agent, _text, _root, _session, send) => {
+      send({ session: `sess-${agent}`, delta: agent === "codex" ? "Use option A?" : "Deploy staging?" });
+    })
+    .mockImplementationOnce(async (agent, _text, _root, _session, send) => {
+      send({ session: `sess-${agent}`, delta: agent === "codex" ? "Use option A?" : "Deploy staging?" });
+    })
+    .mockImplementationOnce(async (agent, _text, _root, _session, send) => {
+      send({ session: `sess-${agent}`, delta: "Done." });
+    });
+  render(<App />);
+  fireEvent.click(screen.getByTestId("edge-handle"));
+  fireEvent.click(screen.getByText(/New task/));
+  fireEvent.click(screen.getByText("Parallel review"));
+  fireEvent.click(await screen.findByLabelText("codex"));
+  fireEvent.click(screen.getByLabelText("claude"));
+  fireEvent.change(screen.getByPlaceholderText("Describe the task…"), {
+    target: { value: "Check PR" },
+  });
+  fireEvent.click(screen.getByText("Launch 2 agents"));
+
+  expect(await screen.findByText("1 of 2 waiting")).toBeVisible();
+  const firstContext = screen.getByTestId("attention-context").textContent ?? "";
+  const firstAgent = /codex/i.test(firstContext) ? "codex" : "claude";
+  const secondAgent = firstAgent === "codex" ? "claude" : "codex";
+
+  const firstInput = await screen.findByLabelText(`Reply to ${firstAgent}`);
+  fireEvent.change(firstInput, { target: { value: `draft for ${firstAgent}` } });
+
+  fireEvent.click(screen.getByLabelText("Next waiting item"));
+  expect(await screen.findByText("2 of 2 waiting")).toBeVisible();
+  const secondInput = await screen.findByLabelText(`Reply to ${secondAgent}`);
+  expect(screen.getByTestId("attention-context")).toHaveTextContent(new RegExp(secondAgent, "i"));
+  expect(secondInput).toHaveValue("");
+  fireEvent.change(secondInput, { target: { value: `draft for ${secondAgent}` } });
+
+  // Step back and verify the first draft is preserved verbatim.
+  fireEvent.click(screen.getByLabelText("Previous waiting item"));
+  expect(await screen.findByLabelText(`Reply to ${firstAgent}`)).toHaveValue(
+    `draft for ${firstAgent}`,
+  );
+
+  // Send reply to the first agent and confirm the second stays waiting with its own draft intact.
+  fireEvent.click(screen.getByText(/Send reply/));
+  await waitFor(() => expect(chat).toHaveBeenCalledTimes(3));
+  expect(chat.mock.calls[2][0]).toBe(firstAgent);
+  expect(chat.mock.calls[2][3]).toBe(`sess-${firstAgent}`);
+  expect(await screen.findByText("1 of 1 waiting")).toBeVisible();
+  expect(await screen.findByLabelText(`Reply to ${secondAgent}`)).toHaveValue(
+    `draft for ${secondAgent}`,
+  );
+});
+
 it("requires successful dependency and explicit context sharing", () => {
   const launch = vi.fn();
-  const props = {item:{parent:"1",target:"gemini" as const,prompt:"Review",paused:false},launch,change:vi.fn()};
-  const parent = {id:"1",title:"test",target:"codex" as const,messages:[{text:"private"}]};
-  const view = render(<ReviewHandoff {...props} parent={{...parent,state:"failure"}}/>);
+  const props = {
+    item: { parent: "1", target: "gemini" as const, prompt: "Review", paused: false },
+    launch,
+    change: vi.fn(),
+  };
+  const parent = { id: "1", title: "test", target: "codex" as const, messages: [{ text: "private" }] };
+  const view = render(<ReviewHandoff {...props} parent={{ ...parent, state: "failure" }} />);
   expect(screen.queryByText(/Launch gemini/)).toBeNull();
-  view.rerender(<ReviewHandoff {...props} parent={{...parent,state:"complete"}}/>);
+  view.rerender(<ReviewHandoff {...props} parent={{ ...parent, state: "complete" }} />);
   fireEvent.click(screen.getByText(/Launch gemini/));
   expect(launch).toHaveBeenCalledWith("Review");
   fireEvent.click(screen.getByLabelText(/Include previous/));
@@ -45,10 +108,10 @@ it("requires successful dependency and explicit context sharing", () => {
   expect(launch).toHaveBeenLastCalledWith(expect.stringContaining("private"));
 });
 
-it("never routes an error or non-resumable answer as a question",()=>{
-  expect(outcome(false,"Retry?",true)).toBe("failure");
-  expect(outcome(true,"Retry?",false)).toBe("complete");
-  expect(outcome(true,"Next? ",true)).toBe("question");
-  expect(outcome(true,"Which option?\n1. Keep\n2. Split",true)).toBe("question");
-  expect(outcome(true,"Done.\n```ts\nconst x = a ? b : c;\n```\nAll tests passed.",true)).toBe("complete");
+it("never routes an error or non-resumable answer as a question", () => {
+  expect(outcome(false, "Retry?", true)).toBe("failure");
+  expect(outcome(true, "Retry?", false)).toBe("complete");
+  expect(outcome(true, "Next? ", true)).toBe("question");
+  expect(outcome(true, "Which option?\n1. Keep\n2. Split", true)).toBe("question");
+  expect(outcome(true, "Done.\n```ts\nconst x = a ? b : c;\n```\nAll tests passed.", true)).toBe("complete");
 });

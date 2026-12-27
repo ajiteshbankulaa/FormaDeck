@@ -33,6 +33,7 @@ it("renders partial output, resumes after remount and isolates other agents", as
   first.unmount();
   render(<App />);
   fireEvent.click(screen.getByTestId("edge-handle"));
+  fireEvent.click(await screen.findByText("first"));
   send("second");
   await waitFor(() => expect(stream.mock.calls[1]?.[3]).toBe("thread-A"));
   fireEvent.click(screen.getByLabelText("Chat settings"));

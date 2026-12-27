@@ -326,10 +326,27 @@ fn extract_session_id_from_head(head: &str) -> Option<String> {
     None
 }
 
-fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, String, bool) {
+fn content_ends_with_tool_call(val: &Value) -> bool {
+    for ptr in ["/message/content", "/payload/content", "/content"] {
+        if let Some(arr) = val.pointer(ptr).and_then(Value::as_array) {
+            if let Some(last) = arr.last() {
+                if let Some(t) = last.get("type").and_then(Value::as_str) {
+                    if matches!(t, "tool_use" | "tool_call" | "function_call") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, String, bool, bool) {
     let mut last_assistant: Option<String> = None;
     let mut fallback_step: Option<String> = None;
     let mut is_assistant_latest = false;
+    let mut saw_meaningful = false;
+    let mut last_is_final_turn = true;
 
     for line in tail.lines().rev() {
         let trimmed = line.trim();
@@ -340,7 +357,10 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
             continue;
         };
         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-        if matches!(kind, "session_meta" | "turn_context") {
+        if matches!(
+            kind,
+            "session_meta" | "turn_context" | "token_count" | "usage" | "heartbeat"
+        ) {
             continue;
         }
         let role = val
@@ -349,6 +369,29 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
             .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
             .or_else(|| val.pointer("/message/role").and_then(Value::as_str))
             .unwrap_or(kind);
+
+        let is_completion_kind = matches!(
+            kind,
+            "turn.completed" | "result" | "response_done" | "message_stop"
+        );
+        let is_assistant_event = matches!(role, "assistant" | "model" | "agent_message")
+            || kind == "assistant";
+        let is_in_progress_event = matches!(
+            kind,
+            "tool_use" | "tool_call" | "function_call" | "tool_result" | "item.started"
+        ) || matches!(role, "user" | "tool" | "tool_use" | "tool_call" | "function_call");
+        let ends_with_tool_call = content_ends_with_tool_call(&val);
+
+        if !saw_meaningful {
+            saw_meaningful = true;
+            last_is_final_turn = if is_completion_kind {
+                true
+            } else if is_in_progress_event || ends_with_tool_call {
+                false
+            } else {
+                is_assistant_event
+            };
+        }
 
         let text = val
             .pointer("/message/content")
@@ -365,9 +408,7 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
         let Some(content) = text else {
             continue;
         };
-        let is_assistant = matches!(role, "assistant" | "model" | "agent_message")
-            || kind == "assistant";
-        if is_assistant && last_assistant.is_none() {
+        if is_assistant_event && last_assistant.is_none() {
             last_assistant = Some(content.clone());
             if fallback_step.is_none() {
                 is_assistant_latest = true;
@@ -384,10 +425,10 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
     let full = last_assistant
         .or(fallback_step)
         .unwrap_or_else(|| format!("{fallback_source} session active"));
-    let needs_reply = is_assistant_latest && looks_like_question(&full);
+    let needs_reply = is_assistant_latest && last_is_final_turn && looks_like_question(&full);
     let summary = truncate_text(&full, 88);
     let last_message = truncate_text(&full, 400);
-    (summary, last_message, needs_reply)
+    (summary, last_message, needs_reply, last_is_final_turn)
 }
 
 fn collect_files_by_ext(
@@ -434,6 +475,7 @@ fn make_session(
     summary: String,
     last_message: String,
     needs_reply: bool,
+    last_is_final_turn: bool,
     resumable_cli: Option<String>,
     updated_secs_ago: u64,
     updated_at_ms: u64,
@@ -445,7 +487,13 @@ fn make_session(
         .unwrap_or_else(|| fallback_project.to_string());
     let status = if needs_reply {
         "question"
-    } else if updated_secs_ago <= 120 {
+    } else if last_is_final_turn {
+        if updated_secs_ago <= 12 {
+            "active"
+        } else {
+            "idle"
+        }
+    } else if updated_secs_ago <= 45 {
         "active"
     } else {
         "idle"
@@ -501,7 +549,7 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
             let head = read_head(&transcript, 12 * 1024).unwrap_or_default();
             let tail = read_tail(&transcript, 24 * 1024).unwrap_or_default();
             let project_path = extract_workspace_from_head(&head);
-            let (summary, last_message, needs_reply) =
+            let (summary, last_message, needs_reply, last_is_final_turn) =
                 extract_latest_from_jsonl(&tail, "Antigravity");
             make_session(
                 "Antigravity",
@@ -511,6 +559,7 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 summary,
                 last_message,
                 needs_reply,
+                last_is_final_turn,
                 None,
                 secs_ago,
                 ms,
@@ -538,7 +587,8 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("codex")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply) = extract_latest_from_jsonl(&tail, "Codex");
+            let (summary, last_message, needs_reply, last_is_final_turn) =
+                extract_latest_from_jsonl(&tail, "Codex");
             make_session(
                 "Codex",
                 session_id,
@@ -547,6 +597,7 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 summary,
                 last_message,
                 needs_reply,
+                last_is_final_turn,
                 Some("codex".to_string()),
                 secs_ago,
                 ms,
@@ -574,7 +625,7 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("claude")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply) =
+            let (summary, last_message, needs_reply, last_is_final_turn) =
                 extract_latest_from_jsonl(&tail, "Claude Code");
             make_session(
                 "Claude Code",
@@ -584,6 +635,7 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 summary,
                 last_message,
                 needs_reply,
+                last_is_final_turn,
                 Some("claude".to_string()),
                 secs_ago,
                 ms,
@@ -638,6 +690,7 @@ fn scan_opencode(home: &Path, local_appdata: Option<&Path>, now: SystemTime) -> 
                 summary.clone(),
                 summary,
                 false,
+                true,
                 Some("opencode".to_string()),
                 secs_ago,
                 updated_ms,
@@ -692,6 +745,7 @@ fn scan_gemini(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 truncate_text(&last_msg, 88),
                 truncate_text(&last_msg, 400),
                 needs_reply,
+                true,
                 Some("gemini".to_string()),
                 secs_ago,
                 ms,
@@ -743,7 +797,7 @@ fn scan_editor_workspaces(app_data: &Path, now: SystemTime) -> Vec<SyncedAgentSe
                 .and_then(|s| s.to_str())
                 .unwrap_or("ws")
                 .to_string();
-            out.push(make_session(
+            let mut session = make_session(
                 label,
                 id,
                 Some(project_path),
@@ -751,11 +805,14 @@ fn scan_editor_workspaces(app_data: &Path, now: SystemTime) -> Vec<SyncedAgentSe
                 format!("Workspace open in {label}"),
                 String::new(),
                 false,
+                true,
                 (label == "Cursor").then(|| "cursor-agent".to_string()),
                 secs_ago,
                 ms,
                 None,
-            ));
+            );
+            session.status = "idle".to_string();
+            out.push(session);
         }
     }
     out
@@ -797,7 +854,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else {
                 let s = serde_json::from_str::<Value>(&head)
@@ -810,7 +867,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                     })
                     .unwrap_or_else(|| format!("{label} session"));
                 let q = looks_like_question(&s);
-                (truncate_text(&s, 88), truncate_text(&s, 400), q)
+                (truncate_text(&s, 88), truncate_text(&s, 400), q, true)
             };
             out.push(make_session(
                 label,
@@ -820,6 +877,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 summary,
                 last_message,
                 needs_reply,
+                last_is_final_turn,
                 None,
                 secs_ago,
                 ms,
@@ -885,7 +943,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else if ext == "json" {
                 if let Ok(val) = serde_json::from_str::<Value>(&tail) {
@@ -896,10 +954,10 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                         .and_then(extract_text_from_value)
                         .unwrap_or_else(|| format!("{label}: {stem}"));
                     let q = looks_like_question(&msg);
-                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q)
+                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q, true)
                 } else {
                     let fallback = format!("{label}: {stem}");
-                    (fallback.clone(), fallback, false)
+                    (fallback.clone(), fallback, false, true)
                 }
             } else {
                 let last_lines: String = tail
@@ -918,7 +976,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                     last_lines
                 };
                 let q = looks_like_question(&text);
-                (truncate_text(&text, 88), truncate_text(&text, 400), q)
+                (truncate_text(&text, 88), truncate_text(&text, 400), q, true)
             };
             make_session(
                 label,
@@ -928,6 +986,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 summary,
                 last_message,
                 needs_reply,
+                last_is_final_turn,
                 cli_target.clone(),
                 secs_ago,
                 ms,
@@ -1188,5 +1247,98 @@ mod tests {
         assert!(custom[0].needs_reply);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn completed_assistant_turn_turns_idle_after_12s() {
+        let tail = concat!(
+            "{\"role\":\"user\",\"content\":\"Fix bug\"}\n",
+            "{\"role\":\"assistant\",\"content\":\"All tests passed.\"}\n",
+            "{\"type\":\"token_count\",\"usage\":123}\n"
+        );
+        let (summary, last_message, needs_reply, last_is_final) =
+            extract_latest_from_jsonl(tail, "Codex");
+        assert!(last_is_final);
+        assert!(!needs_reply);
+
+        let idle = make_session(
+            "Codex",
+            "s-done".into(),
+            Some(r"C:\dev\alpha".into()),
+            "Codex",
+            summary.clone(),
+            last_message.clone(),
+            needs_reply,
+            last_is_final,
+            Some("codex".into()),
+            20,
+            1000,
+            None,
+        );
+        assert_eq!(idle.status, "idle");
+
+        let just_finished = make_session(
+            "Codex",
+            "s-now".into(),
+            Some(r"C:\dev\alpha".into()),
+            "Codex",
+            summary,
+            last_message,
+            needs_reply,
+            last_is_final,
+            Some("codex".into()),
+            5,
+            1000,
+            None,
+        );
+        assert_eq!(just_finished.status, "active");
+    }
+
+    #[test]
+    fn in_progress_tool_call_stays_active_up_to_45s() {
+        let tail = concat!(
+            "{\"role\":\"assistant\",\"content\":\"Running checks.\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"bash\"}]}}\n"
+        );
+        let (summary, last_message, needs_reply, last_is_final) =
+            extract_latest_from_jsonl(tail, "Claude Code");
+        assert!(!last_is_final);
+        assert!(!needs_reply);
+
+        let running = make_session(
+            "Claude Code",
+            "s-run".into(),
+            Some(r"C:\dev\beta".into()),
+            "Claude Code",
+            summary.clone(),
+            last_message.clone(),
+            needs_reply,
+            last_is_final,
+            Some("claude".into()),
+            25,
+            1000,
+            None,
+        );
+        assert_eq!(running.status, "active");
+
+        let stale = make_session(
+            "Claude Code",
+            "s-stale".into(),
+            Some(r"C:\dev\beta".into()),
+            "Claude Code",
+            summary,
+            last_message,
+            needs_reply,
+            last_is_final,
+            Some("claude".into()),
+            50,
+            1000,
+            None,
+        );
+        assert_eq!(stale.status, "idle");
+
+        let user_tail = "{\"role\":\"user\",\"content\":\"Run build\"}\n";
+        let (_, _, _, user_final) = extract_latest_from_jsonl(user_tail, "Codex");
+        assert!(!user_final);
     }
 }

@@ -434,7 +434,7 @@ fn scan_antigravity_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSessi
             let summary = read_file_tail(&transcript, 16 * 1024)
                 .and_then(|tail| extract_latest_summary_from_jsonl(&tail, "Antigravity"))
                 .unwrap_or_else(|| "Session active".to_string());
-            let status = if secs_ago <= 90 { "active" } else { "idle" }.to_string();
+            let status = if secs_ago <= 15 { "active" } else { "idle" }.to_string();
             LiveAgentSession {
                 source: "Antigravity".to_string(),
                 session_id: id.chars().take(8).collect(),
@@ -490,7 +490,7 @@ fn scan_codex_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSession> {
                 .chars()
                 .rev()
                 .collect();
-            let status = if secs_ago <= 120 { "active" } else { "idle" }.to_string();
+            let status = if secs_ago <= 15 { "active" } else { "idle" }.to_string();
             LiveAgentSession {
                 source: "Codex".to_string(),
                 session_id: name,

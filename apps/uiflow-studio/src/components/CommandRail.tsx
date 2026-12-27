@@ -39,10 +39,11 @@ import { cn } from "../lib/format";
 import type { EdgeRailConfig, RailPreferences, RailTabId } from "../lib/types";
 import { Connections, useTools } from "./Connections";
 import type { Handoff } from "./Handoff";
-import { Icon, type IconName } from "./icons";
-import { ActivityTab } from "./rail/ActivityTab";
-import { AgentsTab } from "./rail/AgentsTab";
-import { InboxTab } from "./rail/InboxTab";
+import { Icon } from "./icons";
+import { AttentionQueue, type AttentionItem } from "./rail/AttentionQueue";
+import { ChatDetailView } from "./rail/ChatDetailView";
+import { FolderTreeView } from "./rail/FolderTreeView";
+import { RuntimePanel } from "./rail/RuntimePanel";
 import { SettingsPanel } from "./rail/SettingsPanel";
 import {
   CHAT_STORAGE_KEY,
@@ -61,17 +62,9 @@ import {
   type LiveQuestion,
   type RailThemeClasses,
 } from "./rail/types";
-import { WorkspaceTab } from "./rail/WorkspaceTab";
-import { Review, totals } from "./Review";
+import { Review } from "./Review";
 
 export { mapPendingList };
-
-const TAB_META: Array<{ id: RailTabId; label: string; icon: IconName }> = [
-  { id: "tasks", label: "Inbox", icon: "terminal" },
-  { id: "chats", label: "Agents", icon: "chat" },
-  { id: "deploy", label: "Activity", icon: "cloud" },
-  { id: "projects", label: "Workspace", icon: "folder" },
-];
 
 const TARGET_OPTIONS: QuickCommandTarget[] = [
   "codex",
@@ -117,12 +110,16 @@ export function CommandRail({
   onClose,
   className,
 }: CommandRailProps) {
-  const { config, visibleTabs, showChatbox } = prefs;
-  const enabledTabs = useMemo(() => TAB_META.filter((t) => visibleTabs[t.id]), [visibleTabs]);
+  const { config, showChatbox } = prefs;
 
-  const [activeTab, setActiveTab] = useState<RailTabId>(initialTab);
+  const [view, setView] = useState<"folders" | "chat">(() =>
+    initialTab === "chats" ? "chat" : "folders",
+  );
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [panel, setPanel] = useState<"tools" | "review" | null>(null);
+  const [panel, setPanel] = useState<"tools" | "review" | "runtime" | null>(() =>
+    initialTab === "deploy" ? "runtime" : null,
+  );
   const [popoutOnTop, setPopoutOnTop] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -137,7 +134,17 @@ export function CommandRail({
   const [customSources, setCustomSources] = useState<CustomSessionSource[]>(loadCustomSources);
   const [dismissedExternal, setDismissedExternal] = useState<Record<string, number>>(loadDismissedExternal);
   const [questions, setQuestions] = useState<LiveQuestion[]>([]);
-  const [replyNotes, setReplyNotes] = useState<Record<string, string>>({});
+
+  // Per-chat / per-item isolated drafts (Option C safety guarantee)
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const setDraft = useCallback((key: string, value: string) => {
+    setDraftsByKey((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));
+  }, []);
+
+  // Option C focus-lock ordering refs
+  const queueFirstSeenRef = useRef<Map<string, number>>(new Map());
+  const queueSeqRef = useRef(0);
+  const [focusedQueueKey, setFocusedQueueKey] = useState<string | null>(null);
 
   // Workspace / Git
   const [gitDetails, setGitDetails] = useState<GitDetailsSnapshot | null>(null);
@@ -159,7 +166,6 @@ export function CommandRail({
   const [activeThreadId, setActiveThreadId] = useState<string>(
     () => localStorage.getItem("fd.thread") ?? threads[0]?.id ?? "",
   );
-  const [chatInput, setChatInput] = useState("");
   const [chatSettings, setChatSettings] = useState(false);
   const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
   const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") === "true");
@@ -196,9 +202,18 @@ export function CommandRail({
   const tools = useTools(!hidden || chatSettings);
   const { agents: installed, scan } = tools;
 
-  const managed = threads.filter((t) => t.state === "running" && t.target !== "shell");
-  const waiting = threads.filter((t) => t.state === "question" && !t.seen);
-  const failures = threads.filter((t) => t.state === "failure" && !t.seen);
+  const managed = useMemo(
+    () => threads.filter((t) => t.state === "running" && t.target !== "shell"),
+    [threads],
+  );
+  const waiting = useMemo(
+    () => threads.filter((t) => t.state === "question" && !t.seen),
+    [threads],
+  );
+  const failures = useMemo(
+    () => threads.filter((t) => t.state === "failure" && !t.seen),
+    [threads],
+  );
   const externalQuestions = useMemo(
     () =>
       syncedSessions.filter((s) => {
@@ -208,17 +223,105 @@ export function CommandRail({
       }),
     [syncedSessions, dismissedExternal],
   );
-  const readyCount = Object.values(queue).filter(
-    (item) => !item.paused && threads.some((t) => t.id === item.parent && t.state === "complete"),
-  ).length;
-  const attentionCount =
-    readyCount + questions.length + waiting.length + failures.length + externalQuestions.length;
-  const chatSending = threads.some((t) => t.id === activeThreadId && t.state === "running");
+  const readyHandoffs = useMemo(
+    () =>
+      Object.entries(queue).flatMap(([queueKey, item]) => {
+        if (item.paused) return [];
+        const parent = threads.find((t) => t.id === item.parent && t.state === "complete");
+        return parent ? [{ queueKey, item, parent }] : [];
+      }),
+    [queue, threads],
+  );
+  const readyCount = readyHandoffs.length;
+
+  // Build Option C focus-locked Attention Queue ordered strictly by firstSeen ascending.
+  const attentionItems = useMemo<AttentionItem[]>(() => {
+    const raw: AttentionItem[] = [];
+    for (const q of questions) {
+      raw.push({
+        kind: "approval",
+        key: q.key,
+        request: q,
+        projectName: "Permission",
+        chatTitle: q.detail,
+        agent: q.agent,
+      });
+    }
+    for (const t of failures) {
+      raw.push({
+        kind: "failure",
+        key: `thread:${t.id}`,
+        thread: t,
+        projectName: t.cwd ? folderName(t.cwd) : "Workspace",
+        chatTitle: t.title,
+        agent: t.target,
+      });
+    }
+    for (const t of waiting) {
+      raw.push({
+        kind: "managed-question",
+        key: `thread:${t.id}`,
+        thread: t,
+        projectName: t.cwd ? folderName(t.cwd) : "Workspace",
+        chatTitle: t.title,
+        agent: t.target,
+      });
+    }
+    for (const s of externalQuestions) {
+      raw.push({
+        kind: "external-question",
+        key: `ext:${s.source}:${s.sessionId}`,
+        session: s,
+        projectName: s.projectName || s.source,
+        chatTitle: s.shortId,
+        agent: s.source,
+      });
+    }
+    for (const { queueKey, item, parent } of readyHandoffs) {
+      raw.push({
+        kind: "handoff",
+        key: `handoff:${queueKey}`,
+        queueKey,
+        item,
+        parent,
+        projectName: parent.cwd ? folderName(parent.cwd) : "Workspace",
+        chatTitle: parent.title,
+        agent: item.target,
+      });
+    }
+
+    const seen = queueFirstSeenRef.current;
+    const liveKeys = new Set(raw.map((r) => r.key));
+    for (const k of [...seen.keys()]) {
+      if (!liveKeys.has(k)) seen.delete(k);
+    }
+    for (const r of raw) {
+      if (!seen.has(r.key)) {
+        seen.set(r.key, ++queueSeqRef.current);
+      }
+    }
+    return raw.sort((a, b) => (seen.get(a.key) ?? 0) - (seen.get(b.key) ?? 0));
+  }, [questions, failures, waiting, externalQuestions, readyHandoffs]);
+
+  // Keep focus locked to the user's current item even when new items append.
+  useEffect(() => {
+    if (attentionItems.length === 0) {
+      if (focusedQueueKey !== null) setFocusedQueueKey(null);
+      return;
+    }
+    if (!focusedQueueKey || !attentionItems.some((item) => item.key === focusedQueueKey)) {
+      setFocusedQueueKey(attentionItems[0]!.key);
+    }
+  }, [attentionItems, focusedQueueKey]);
+
+  const attentionCount = attentionItems.length;
+  const chatSending =
+    view === "chat" &&
+    !selectedSessionKey &&
+    threads.some((t) => t.id === activeThreadId && t.state === "running");
 
   const previousReady = useRef(readyCount);
   const seenExternal = useRef<Map<string, { status: string; updatedAtMs: number; needsReply: boolean }> | null>(null);
-  const prevAttention = useRef(attentionCount);
-  const hadNewAttentionWhileHidden = useRef(false);
 
   useEffect(() => {
     if (mode === "rail" && readyCount > previousReady.current) notify("handoff");
@@ -257,31 +360,10 @@ export function CommandRail({
   ]);
 
   useEffect(() => {
-    if (hidden && attentionCount > prevAttention.current) {
-      hadNewAttentionWhileHidden.current = true;
-    }
-    prevAttention.current = attentionCount;
-  }, [hidden, attentionCount]);
-
-  useEffect(() => {
-    if (!hidden && hadNewAttentionWhileHidden.current && visibleTabs.tasks) {
-      hadNewAttentionWhileHidden.current = false;
-      setActiveTab("tasks");
-      setSettingsOpen(false);
-      setPanel(null);
-      setShowSpawn(false);
-    }
-  }, [hidden, visibleTabs.tasks]);
-
-  useEffect(() => {
-    setActiveTab(initialTab);
+    if (initialTab === "deploy") setPanel("runtime");
+    else if (initialTab === "chats") setView("chat");
+    else if (initialTab === "projects" || initialTab === "tasks") setView("folders");
   }, [initialTab]);
-
-  useEffect(() => {
-    if (!visibleTabs[activeTab] && enabledTabs.length > 0) {
-      setActiveTab(enabledTabs[0]!.id);
-    }
-  }, [activeTab, enabledTabs, visibleTabs]);
 
   useEffect(() => {
     if (chatSettings) void scan();
@@ -340,10 +422,10 @@ export function CommandRail({
   }, [activeThreadId]);
 
   useEffect(() => {
-    if (activeTab === "chats" && !selectedSessionKey) {
+    if (view === "chat" && !selectedSessionKey) {
       chatEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
     }
-  }, [activeTab, activeThread?.messages, selectedSessionKey]);
+  }, [view, activeThread?.messages, selectedSessionKey]);
 
   const changeShortcut = async (enabled: boolean) => {
     try {
@@ -364,7 +446,6 @@ export function CommandRail({
       setSettingsOpen(false);
       setChatSettings(false);
       setShowSpawn(false);
-      setActiveTab("tasks");
       window.requestAnimationFrame(() => composer.current?.focus());
     };
     window.addEventListener("fd:summon", summon);
@@ -521,8 +602,8 @@ export function CommandRail({
 
   useEffect(() => {
     if (hidden) return;
-    if (activeTab === "deploy") void refreshDeployments(activeRepoRoot);
-  }, [hidden, activeTab, activeRepoRoot, refreshDeployments]);
+    if (panel === "runtime") void refreshDeployments(activeRepoRoot);
+  }, [hidden, panel, activeRepoRoot, refreshDeployments]);
 
   useEffect(() => {
     diffVersion.current++;
@@ -558,16 +639,6 @@ export function CommandRail({
     void updateRailConfig(nextConfig);
   };
 
-  const toggleTabVisibility = (id: RailTabId) => {
-    const currentlyOn = visibleTabs[id];
-    const onCount = Object.values(visibleTabs).filter(Boolean).length;
-    if (currentlyOn && onCount <= 1) {
-      flash("Keep at least one tab visible");
-      return;
-    }
-    onPrefsChange({ ...prefs, visibleTabs: { ...visibleTabs, [id]: !currentlyOn } });
-  };
-
   const changeQueue = (id: string, item: Handoff | null) => {
     const next = { ...queue };
     if (item) next[id] = item;
@@ -581,7 +652,9 @@ export function CommandRail({
     setSelectedSessionKey(key);
     setSelectedSession(session);
     if (session.projectPath) setActiveRepoRoot(session.projectPath);
-    setActiveTab("chats");
+    setView("chat");
+    setPanel(null);
+    setSettingsOpen(false);
     setTranscriptLoading(true);
     setTranscript([]);
     const customRoots = customSources.map((s) => s.folderPath);
@@ -592,19 +665,24 @@ export function CommandRail({
     setTranscript(res.ok ? res.entries : [{ role: "info", text: res.error, time: shortClock() }]);
   };
 
-  const handleNewThread = (target: QuickCommandTarget = chatTarget) => {
+  const handleNewThread = (target: QuickCommandTarget = chatTarget, cwd: string | null = activeRepoRoot) => {
     const id = crypto.randomUUID();
     const thread: ChatThread = {
       id,
       title: `Chat ${threads.length + 1}`,
       target,
-      cwd: activeRepoRoot ?? undefined,
+      cwd: cwd ?? undefined,
       messages: [],
     };
     setThreads((prev) => [thread, ...prev]);
     setActiveThreadId(id);
+    if (cwd) setActiveRepoRoot(cwd);
     setSelectedSessionKey(null);
     setSelectedSession(null);
+    setView("chat");
+    setPanel(null);
+    setSettingsOpen(false);
+    window.requestAnimationFrame(() => composer.current?.focus());
   };
 
   const dispatchMessage = async (
@@ -614,6 +692,7 @@ export function CommandRail({
     source = activeThread,
     fresh = false,
     access = defaultPolicy,
+    openChat = true,
   ) => {
     const text = rawText.trim();
     if (!text) return;
@@ -647,7 +726,7 @@ export function CommandRail({
     setSelectedSessionKey(null);
     setSelectedSession(null);
     setChatSettings(false);
-    if (visibleTabs.chats && (!fresh || !fleetMode)) setActiveTab("chats");
+    if (openChat && (!fresh || !fleetMode)) setView("chat");
     let finalState: ChatThread["state"] = "failure";
     let sessionId = thread.session;
     const update = (patch: Partial<ChatMessage>, session?: string, detail?: string) =>
@@ -744,7 +823,9 @@ export function CommandRail({
     setSelectedSessionKey(null);
     setActiveThreadId(thread.id);
     if (thread.cwd) setActiveRepoRoot(thread.cwd);
-    setActiveTab("chats");
+    setView("chat");
+    setPanel(null);
+    setSettingsOpen(false);
   };
 
   const stop = async (id?: string) => {
@@ -766,16 +847,32 @@ export function CommandRail({
 
   const handleResolve = async ({ key, source, id }: LiveQuestion, approved: boolean) => {
     setBusyKey(key);
-    const note = replyNotes[key]?.trim() || undefined;
+    const note = draftsByKey[key]?.trim() || undefined;
     const res = await resolveEscalationViaDaemon(source, id, approved, note);
     setBusyKey(null);
     if (res.ok) {
       setQuestions((prev) => prev.filter((q) => q.key !== key));
-      setReplyNotes((prev) => ({ ...prev, [key]: "" }));
+      setDraft(key, "");
       flash(approved ? "Approved" : "Denied");
     } else {
       flash(res.error ?? "Failed resolving request");
     }
+  };
+
+  const handleCopyFocusExternal = (s: SyncedAgentSession, answer: string) => {
+    const key = `ext:${s.source}:${s.sessionId}`;
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(answer);
+      } catch {
+        flash("Clipboard blocked. Copy reply manually.");
+        return;
+      }
+      setDraft(key, "");
+      handleDismissExternal(s);
+      await focusAppWindow(s.source);
+      flash(`Reply copied · switched to ${s.source}`);
+    })();
   };
 
   const handleViewDiff = async (filePath: string) => {
@@ -844,7 +941,7 @@ export function CommandRail({
       setFleet([]);
       await Promise.allSettled(
         fleet.map((target) =>
-          dispatchMessage(spawnPrompt, target, activeRepoRoot ?? undefined, undefined, true, defaultPolicy),
+          dispatchMessage(spawnPrompt, target, activeRepoRoot ?? undefined, undefined, true, defaultPolicy, false),
         ),
       );
       return;
@@ -877,22 +974,51 @@ export function CommandRail({
     const prompt = spawnPrompt;
     setSpawnPrompt("");
     setShowSpawn(false);
-    await dispatchMessage(prompt, spawnTarget, cwd, undefined, true, policy);
+    await dispatchMessage(prompt, spawnTarget, cwd, undefined, true, policy, false);
   };
 
-  const changes = gitDetails && totals(gitDetails);
   const openTools = () => {
     setPanel("tools");
     setChatSettings(false);
     setSettingsOpen(false);
   };
+
+  const openRuntime = () => {
+    setPanel((cur) => (cur === "runtime" ? null : "runtime"));
+    setChatSettings(false);
+    setSettingsOpen(false);
+  };
+
   const activeProjectName = activeRepoRoot
     ? folderName(activeRepoRoot)
     : gitDetails?.root
       ? folderName(gitDetails.root)
-      : "No project";
-  const activeBranch =
-    gitDetails?.branch || (activity?.git?.root === activeRepoRoot ? activity?.git?.branch : "") || "";
+      : "Workspace";
+
+  // Context-locked composer draft key & label
+  const activeDraftKey =
+    view === "chat"
+      ? selectedSessionKey
+        ? `ext:${selectedSessionKey}`
+        : `thread:${activeThread?.id ?? "default"}`
+      : `new:${activeRepoRoot ?? "global"}`;
+  const activeDraft = draftsByKey[activeDraftKey] ?? "";
+
+  const composerContextLabel =
+    view === "chat" && selectedSession
+      ? selectedSession.resumableCli
+        ? `Resume ${selectedSession.source} via ${selectedSession.resumableCli} · ${selectedSession.projectName}`
+        : `Copy reply & focus ${selectedSession.source} · ${selectedSession.projectName}`
+      : view === "chat" && activeThread
+        ? `Replying to ${activeThread.target} · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} · ${activeThread.title}`
+        : `New ${chatTarget} chat · ${activeProjectName}`;
+
+  const runtimeActiveCount =
+    (deployments?.localPorts.length ?? activity?.listeningPorts.length ?? 0) +
+    (deployments?.dockerContainers.filter((c) => c.running).length ??
+      activity?.dockerContainers.filter((c) => c.running).length ??
+      0);
+
   const roundedEdge =
     mode === "popout"
       ? "rounded-xl border"
@@ -919,7 +1045,7 @@ export function CommandRail({
       style={{ width: mode === "rail" ? config.width : "100%" }}
       data-attention={attentionCount > 0}
     >
-      {/* Header */}
+      {/* Clean single header */}
       <header
         data-tauri-drag-region={mode === "popout" ? true : undefined}
         className={cn("flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2", theme.borderCls)}
@@ -928,16 +1054,35 @@ export function CommandRail({
           type="button"
           onClick={() => {
             setSettingsOpen(false);
-            if (visibleTabs.projects) setActiveTab("projects");
+            setPanel(null);
+            setView("folders");
           }}
           className="flex min-w-0 items-center gap-1.5 text-left"
-          title={activeRepoRoot ?? "Projects"}
+          title="Projects"
         >
           <span className="mark" /> <strong>FormaDeck</strong>
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <button type="button" aria-label="Connections" title="Connections" onClick={openTools} className="connections-button">
+          <button
+            type="button"
+            aria-label="Runtime & deploys"
+            aria-pressed={panel === "runtime"}
+            title="Servers, Docker & CI"
+            onClick={openRuntime}
+            className={cn("connections-button", panel === "runtime" && theme.accentText)}
+          >
+            <Icon name="cloud" className="size-4" />
+            {runtimeActiveCount > 0 ? <span /> : null}
+          </button>
+          <button
+            type="button"
+            aria-label="Connections"
+            aria-pressed={panel === "tools"}
+            title="Connections"
+            onClick={openTools}
+            className={cn("connections-button", panel === "tools" && theme.accentText)}
+          >
             <Icon name="plug" className="size-4" />
             {tools.inventory.running.length > 0 ? <span /> : null}
           </button>
@@ -958,7 +1103,11 @@ export function CommandRail({
               aria-label="Pop out window"
               title="Pop out"
               onClick={() => {
-                if (isTauriRuntime()) void openPopoutWindow(activeTab).then(() => onClose?.());
+                if (isTauriRuntime()) {
+                  void openPopoutWindow(panel === "runtime" ? "deploy" : view === "chat" ? "chats" : "projects").then(() =>
+                    onClose?.(),
+                  );
+                }
               }}
               className={cn("rounded p-1 transition-colors", theme.hoverBg, theme.mutedCls)}
             >
@@ -1014,12 +1163,9 @@ export function CommandRail({
       {panel === "tools" ? (
         <Connections
           tools={tools}
-          draft={chatInput}
+          draft={activeDraft}
           back={() => setPanel(null)}
-          github={() => {
-            setPanel(null);
-            setActiveTab("deploy");
-          }}
+          github={() => setPanel("runtime")}
           select={(target) => {
             setChatTarget(target);
             setPanel(null);
@@ -1027,7 +1173,7 @@ export function CommandRail({
             setSpawnTarget(target);
             setPolicy(defaultPolicy);
             if (chatSending || activeThread?.target !== target) handleNewThread(target);
-            if (visibleTabs.chats) setActiveTab("chats");
+            setView("chat");
             window.requestAnimationFrame(() => composer.current?.focus());
             flash(`${target} selected`);
           }}
@@ -1042,17 +1188,45 @@ export function CommandRail({
               flash("Enable the composer in Settings first.");
               return;
             }
-            setChatInput((prev) => (prev ? `${prev}\n\n${text}` : text));
             const target = chatTarget === "shell" ? "codex" : chatTarget;
             setChatTarget(target);
-            if (chatSending || activeThread?.target !== target || activeThread?.policy?.writable) {
-              handleNewThread(target);
-            }
+            const targetKey = `new:${activeRepoRoot ?? "global"}`;
+            setDraftsByKey((prev) => ({
+              ...prev,
+              [targetKey]: prev[targetKey] ? `${prev[targetKey]}\n\n${text}` : text,
+            }));
             setPanel(null);
-            setActiveTab("chats");
-            setSelectedSession(null);
-            setSelectedSessionKey(null);
+            setView("folders");
             flash("Draft prepared. Check the destination before sending.");
+          }}
+        />
+      ) : panel === "runtime" ? (
+        <RuntimePanel
+          theme={theme}
+          threads={threads}
+          recentEvents={activity?.recentEvents ?? []}
+          terminalTasks={activity?.terminalTasks ?? []}
+          deployments={deployments}
+          fallbackPorts={activity?.listeningPorts ?? []}
+          fallbackContainers={activity?.dockerContainers ?? []}
+          onBack={() => setPanel(null)}
+          onOpenThread={openThread}
+          onRefreshDeployments={() => void refreshDeployments(activeRepoRoot)}
+          onOpenExternal={(url) => void openExternalUrlNative(url)}
+          onOpenLocal={(url) => void openLocalUrlNative(url)}
+          onKillPort={(pid, port) => {
+            void (async () => {
+              const res = await killProcessNative(pid);
+              flash(res.ok ? `Closed :${port}` : (res.error ?? "Failed"));
+              void refreshDeployments(activeRepoRoot);
+            })();
+          }}
+          onDockerAction={(name, action) => {
+            void (async () => {
+              const res = await runDockerAction(name, action);
+              flash(res.ok ? `${action}ed ${name}` : (res.error ?? "Failed"));
+              void refreshDeployments(activeRepoRoot);
+            })();
           }}
         />
       ) : settingsOpen ? (
@@ -1061,7 +1235,6 @@ export function CommandRail({
           theme={theme}
           prefs={prefs}
           onPatchConfig={patchConfig}
-          onToggleTab={toggleTabVisibility}
           onToggleChatbox={() => onPrefsChange({ ...prefs, showChatbox: !showChatbox })}
           onOpenTools={openTools}
           onBack={() => setSettingsOpen(false)}
@@ -1086,144 +1259,73 @@ export function CommandRail({
         />
       ) : (
         <>
-          <div className="workspace">
-            <div className="min-w-0 flex-1">
-              {projects.length === 0 ? <strong>{activeProjectName}</strong> : null}
-              {projects.length > 0 ? (
-                <select
-                  aria-label="Switch project"
-                  value={activeRepoRoot ?? ""}
-                  onChange={(e) => {
-                    setActiveRepoRoot(e.target.value);
-                    setGitDetails(null);
-                    setSelectedDiffFile(null);
-                  }}
-                >
-                  {!projects.some((p) => p.path === activeRepoRoot) ? (
-                    <option value={activeRepoRoot ?? ""}>{activeProjectName}</option>
-                  ) : null}
-                  {projects.map((p) => (
-                    <option key={p.path} value={p.path}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-              <p className="truncate">
-                {isTauriRuntime() ? activeBranch || "No branch selected" : "Browser preview · Desktop tools offline"}
-              </p>
-            </div>
-            {gitDetails && changes ? (
-              <button className="change-count" onClick={() => setPanel("review")} aria-label="Review workspace changes">
-                <Icon name="branch" className="size-4" />
-                {gitDetails.files.length} files <em>+{changes.plus}</em> <i>−{changes.minus}</i>
-              </button>
-            ) : null}
-          </div>
+          {/* Option C Focus-Locked Attention Queue Bar (only visible when ≥1 item waits) */}
+          <AttentionQueue
+            theme={theme}
+            items={attentionItems}
+            focusedKey={focusedQueueKey}
+            onFocusKey={setFocusedQueueKey}
+            draftsByKey={draftsByKey}
+            onDraftChange={setDraft}
+            busyKey={busyKey}
+            onResolvePermission={(q, approved) => void handleResolve(q, approved)}
+            onReplyThread={(t, answer) => {
+              if (!t.session) return;
+              setDraft(`thread:${t.id}`, "");
+              if (t.cwd) setActiveRepoRoot(t.cwd);
+              void dispatchMessage(answer, t.target, t.cwd, t, false, defaultPolicy, false);
+            }}
+            onDismissThread={(id) =>
+              setThreads((prev) =>
+                prev.map((row) => (row.id === id ? { ...row, seen: true, updated: Date.now() } : row)),
+              )
+            }
+            onReplyExternal={(s, answer) => {
+              setDraft(`ext:${s.source}:${s.sessionId}`, "");
+              handleDismissExternal(s);
+              const created = makeThreadFromExternal(s);
+              if (created) {
+                void dispatchMessage(answer, created.target, created.cwd, created, false, defaultPolicy, true);
+              }
+            }}
+            onCopyFocusExternal={handleCopyFocusExternal}
+            onDismissExternal={handleDismissExternal}
+            onChangeQueue={changeQueue}
+            onLaunchHandoff={(queueKey, item, parent, prompt) => {
+              if (
+                !parent.cwd ||
+                parent.state !== "complete" ||
+                localStorage.getItem("fd.queue") !== JSON.stringify(queue)
+              ) {
+                flash("Check the original workspace and queue before launching.");
+                return;
+              }
+              changeQueue(queueKey, null);
+              setActiveRepoRoot(parent.cwd);
+              void dispatchMessage(prompt, item.target, parent.cwd, undefined, true);
+            }}
+            onOpenThread={openThread}
+            onOpenSession={(s) => void handleOpenSession(s)}
+          />
 
-          <nav
-            role="tablist"
-            aria-label="Command rail sections"
-            className={cn("flex shrink-0 items-center border-b px-2", theme.borderCls)}
-          >
-            {enabledTabs.map((tab) => {
-              const selected = activeTab === tab.id;
-              const badgeCount =
-                tab.id === "tasks"
-                  ? attentionCount
-                  : tab.id === "projects"
-                    ? (gitDetails?.files.length ?? 0)
-                    : 0;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  data-testid={`rail-tab-${tab.id}`}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={cn(
-                    "relative flex flex-1 items-center justify-center gap-1 px-1.5 py-2 text-[13px] font-medium transition-colors",
-                    selected ? "" : theme.mutedCls,
-                    theme.hoverBg,
-                  )}
-                >
-                  <Icon name={tab.icon} className="h-3 w-3" />
-                  <span>{tab.label}</span>
-                  {badgeCount > 0 ? (
-                    <span className={cn("font-mono text-[12px]", tab.id === "tasks" && attentionCount > 0 ? "text-[#f5b955]" : theme.mutedCls)}>
-                      {badgeCount}
-                    </span>
-                  ) : null}
-                  {selected ? (
-                    <span className={cn("absolute bottom-0 left-2 right-2 h-[1.5px] rounded-full", theme.accentLine)} />
-                  ) : null}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className={cn("rail-body flex-1 overflow-y-auto", largeText && activeTab === "chats" && "large-chat")}>
-            {activeTab === "projects" ? (
-              <WorkspaceTab
+          {/* Primary body: Folder Tree OR focused Chat Detail */}
+          <div className={cn("rail-body flex-1 overflow-y-auto", largeText && view === "chat" && "large-chat")}>
+            {view === "chat" ? (
+              <ChatDetailView
                 theme={theme}
-                projects={projects}
-                activeRepoRoot={activeRepoRoot}
-                onSelectRepo={(path) => {
-                  setActiveRepoRoot(path);
-                  setSelectedDiffFile(null);
-                }}
-                gitDetails={gitDetails}
-                threads={threads}
-                syncedSessions={syncedSessions}
-                questions={questions}
-                showInboxLink={visibleTabs.tasks}
-                showChatsLink={visibleTabs.chats}
-                onOpenInbox={() => setActiveTab("tasks")}
-                onOpenSession={(s) => void handleOpenSession(s)}
-                onRefresh={() => {
-                  void refreshProjects();
-                  void refreshGit(activeRepoRoot);
-                }}
-                selectedDiffFile={selectedDiffFile}
-                diffLoading={diffLoading}
-                fileDiffText={fileDiffText}
-                onViewDiff={(path) => void handleViewDiff(path)}
-                showWtForm={showWtForm}
-                onToggleWtForm={() => setShowWtForm((v) => !v)}
-                newWtBranch={newWtBranch}
-                onNewWtBranchChange={setNewWtBranch}
-                busyKey={busyKey}
-                onCreateWorktree={(e) => void handleCreateWorktree(e)}
-                onRemoveWorktree={(path, branch) => {
-                  void (async () => {
-                    const res = await removeGitWorktree(activeRepoRoot, path);
-                    flash(res.ok ? `Removed ${branch}` : (res.error ?? "Failed"));
-                    if (res.ok) void refreshGit(activeRepoRoot);
-                  })();
-                }}
-                commitMsg={commitMsg}
-                onCommitMsgChange={setCommitMsg}
-                onCommit={(e) => void handleCommit(e)}
-              />
-            ) : null}
-
-            {activeTab === "chats" ? (
-              <AgentsTab
-                theme={theme}
-                activeRepoRoot={activeRepoRoot}
                 activeProjectName={activeProjectName}
                 chatTarget={chatTarget}
-                threads={threads}
                 activeThread={activeThread}
-                syncedSessions={syncedSessions}
-                selectedSessionKey={selectedSessionKey}
                 selectedSession={selectedSession}
                 transcript={transcript}
                 transcriptLoading={transcriptLoading}
-                onNewThread={() => handleNewThread()}
-                onSelectThread={openThread}
-                onOpenSession={(s) => void handleOpenSession(s)}
+                onBack={() => {
+                  setView("folders");
+                  setSelectedSessionKey(null);
+                  setSelectedSession(null);
+                }}
+                onNewThread={() => handleNewThread(chatTarget, activeThread?.cwd ?? activeRepoRoot)}
+                onStopRun={(id) => void stop(id)}
                 onResumeExternal={(s) => {
                   makeThreadFromExternal(s);
                   window.requestAnimationFrame(() => composer.current?.focus());
@@ -1231,80 +1333,32 @@ export function CommandRail({
                 }}
                 chatEndRef={chatEndRef}
               />
-            ) : null}
-
-            {activeTab === "tasks" ? (
-              <InboxTab
+            ) : (
+              <FolderTreeView
                 theme={theme}
-                attentionCount={attentionCount}
-                managed={managed}
-                observed={observed}
-                waiting={waiting}
-                failures={failures}
-                externalQuestions={externalQuestions}
-                questions={questions}
+                projects={projects}
+                activeRepoRoot={activeRepoRoot}
+                gitDetails={gitDetails}
                 threads={threads}
-                queue={queue}
-                replyNotes={replyNotes}
-                onReplyNoteChange={(key, val) => setReplyNotes((prev) => ({ ...prev, [key]: val }))}
-                onDismissThread={(id) =>
-                  setThreads((prev) =>
-                    prev.map((row) => (row.id === id ? { ...row, seen: true, updated: Date.now() } : row)),
-                  )
-                }
-                onReplyThread={(t, answer) => {
-                  if (!t.session) return;
-                  if (t.cwd !== (activeRepoRoot ?? undefined) && !t.cwd) {
-                    flash("Return to the original workspace first.");
-                    return;
-                  }
-                  setReplyNotes((prev) => ({ ...prev, [t.id]: "" }));
-                  setActiveRepoRoot(t.cwd ?? null);
-                  void dispatchMessage(answer, t.target, t.cwd, t);
+                syncedSessions={syncedSessions}
+                dismissedExternal={dismissedExternal}
+                expandedFolders={expandedFolders}
+                onToggleFolder={(id, path) => {
+                  setExpandedFolders((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
+                  if (path) setActiveRepoRoot(path);
                 }}
-                onDismissExternal={handleDismissExternal}
-                onReplyExternal={(s, answer) => {
-                  const key = `ext:${s.source}:${s.sessionId}`;
-                  setReplyNotes((prev) => ({ ...prev, [key]: "" }));
-                  handleDismissExternal(s);
-                  const created = makeThreadFromExternal(s);
-                  if (created) {
-                    void dispatchMessage(answer, created.target, created.cwd, created);
-                  }
+                onSelectRepo={(path) => setActiveRepoRoot(path)}
+                onNewChatInFolder={(path) => handleNewThread(chatTarget, path)}
+                onOpenThread={openThread}
+                onOpenSession={(s) => void handleOpenSession(s)}
+                onOpenReview={() => setPanel("review")}
+                onRefresh={() => {
+                  void refreshProjects();
+                  void refreshGit(activeRepoRoot);
                 }}
-                onCopyFocusExternal={(s, answer) => {
-                  const key = `ext:${s.source}:${s.sessionId}`;
-                  void (async () => {
-                    try {
-                      await navigator.clipboard.writeText(answer);
-                    } catch {
-                      flash("Clipboard blocked. Copy reply manually.");
-                      return;
-                    }
-                    setReplyNotes((prev) => ({ ...prev, [key]: "" }));
-                    handleDismissExternal(s);
-                    await focusAppWindow(s.source);
-                    flash(`Reply copied · switched to ${s.source}`);
-                  })();
-                }}
-                onChangeQueue={changeQueue}
-                onLaunchHandoff={(key, item, parent, prompt) => {
-                  if (
-                    !parent.cwd ||
-                    parent.state !== "complete" ||
-                    localStorage.getItem("fd.queue") !== JSON.stringify(queue)
-                  ) {
-                    flash("Check the original workspace and queue before launching.");
-                    return;
-                  }
-                  changeQueue(key, null);
-                  setActiveRepoRoot(parent.cwd);
-                  void dispatchMessage(prompt, item.target, parent.cwd, undefined, true);
-                }}
-                onResolvePermission={(q, approved) => void handleResolve(q, approved)}
-                busyKey={busyKey}
                 showSpawn={showSpawn}
-                onToggleSpawn={() => {
+                onToggleSpawn={(folderPath) => {
+                  if (folderPath) setActiveRepoRoot(folderPath);
                   setShowSpawn((v) => !v);
                   setPolicy(defaultPolicy);
                   setFleetMode(false);
@@ -1327,47 +1381,31 @@ export function CommandRail({
                 policy={policy}
                 onPolicyChange={setPolicy}
                 onSpawnTask={(e) => void handleSpawnTask(e)}
-                onStopRun={(id) => void stop(id)}
-                onOpenThread={openThread}
-                onOpenSession={(s) => void handleOpenSession(s)}
-                onOpenTools={openTools}
-                onOpenReview={() => setPanel("review")}
-                runningTools={tools.inventory.running}
-                gitDetails={gitDetails}
-                terminalTasks={activity?.terminalTasks ?? []}
-              />
-            ) : null}
-
-            {activeTab === "deploy" ? (
-              <ActivityTab
-                theme={theme}
-                threads={threads}
-                recentEvents={activity?.recentEvents ?? []}
-                deployments={deployments}
-                fallbackPorts={activity?.listeningPorts ?? []}
-                fallbackContainers={activity?.dockerContainers ?? []}
-                onOpenThread={openThread}
-                onRefreshDeployments={() => void refreshDeployments(activeRepoRoot)}
-                onOpenExternal={(url) => void openExternalUrlNative(url)}
-                onOpenLocal={(url) => void openLocalUrlNative(url)}
-                onKillPort={(pid, port) => {
+                selectedDiffFile={selectedDiffFile}
+                diffLoading={diffLoading}
+                fileDiffText={fileDiffText}
+                onViewDiff={(path) => void handleViewDiff(path)}
+                showWtForm={showWtForm}
+                onToggleWtForm={() => setShowWtForm((v) => !v)}
+                newWtBranch={newWtBranch}
+                onNewWtBranchChange={setNewWtBranch}
+                busyKey={busyKey}
+                onCreateWorktree={(e) => void handleCreateWorktree(e)}
+                onRemoveWorktree={(path, branch) => {
                   void (async () => {
-                    const res = await killProcessNative(pid);
-                    flash(res.ok ? `Closed :${port}` : (res.error ?? "Failed"));
-                    void refreshDeployments(activeRepoRoot);
+                    const res = await removeGitWorktree(activeRepoRoot, path);
+                    flash(res.ok ? `Removed ${branch}` : (res.error ?? "Failed"));
+                    if (res.ok) void refreshGit(activeRepoRoot);
                   })();
                 }}
-                onDockerAction={(name, action) => {
-                  void (async () => {
-                    const res = await runDockerAction(name, action);
-                    flash(res.ok ? `${action}ed ${name}` : (res.error ?? "Failed"));
-                    void refreshDeployments(activeRepoRoot);
-                  })();
-                }}
+                commitMsg={commitMsg}
+                onCommitMsgChange={setCommitMsg}
+                onCommit={(e) => void handleCommit(e)}
               />
-            ) : null}
+            )}
           </div>
 
+          {/* Active managed runs bar */}
           {managed.length > 0 ? (
             <div className="between monitor">
               {confirmStop ? (
@@ -1380,8 +1418,8 @@ export function CommandRail({
                 </>
               ) : (
                 <>
-                  <button onClick={() => setActiveTab("tasks")}>● {managed.length} running</button>
-                  {activeThread?.state === "running" && activeThread.target !== "shell" ? (
+                  <button onClick={() => setView("folders")}>◌ {managed.length} running</button>
+                  {view === "chat" && activeThread?.state === "running" && activeThread.target !== "shell" ? (
                     <button onClick={() => void stop(activeThread.id)}>
                       Stop {activeThread.target}
                     </button>
@@ -1394,15 +1432,32 @@ export function CommandRail({
             </div>
           ) : null}
 
+          {/* Context-locked persistent bottom composer */}
           {showChatbox ? (
             <form
               className="composer"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!chatInput.trim() || chatSending) return;
-                const msg = chatInput;
-                setChatInput("");
-                void dispatchMessage(msg, chatTarget);
+                if (!activeDraft.trim() || chatSending) return;
+                const msg = activeDraft;
+                if (view === "chat" && selectedSession) {
+                  if (selectedSession.resumableCli) {
+                    setDraft(activeDraftKey, "");
+                    const created = makeThreadFromExternal(selectedSession);
+                    if (created) {
+                      void dispatchMessage(msg, created.target, created.cwd, created);
+                    }
+                  } else {
+                    handleCopyFocusExternal(selectedSession, msg.trim());
+                  }
+                  return;
+                }
+                setDraft(activeDraftKey, "");
+                if (view === "folders") {
+                  void dispatchMessage(msg, chatTarget, activeRepoRoot ?? undefined, undefined, true);
+                } else {
+                  void dispatchMessage(msg, chatTarget);
+                }
               }}
               onKeyDown={(e) => {
                 if (e.key === "Escape" && chatSettings) {
@@ -1470,18 +1525,27 @@ export function CommandRail({
                   <p>
                     {chatTarget === "shell"
                       ? "Shell runs local commands. Use the arrow to execute."
-                      : "Install and sign in to the selected CLI locally. Switching agents or projects starts a new conversation."}
+                      : "Install and sign in to the selected CLI locally. Each chat keeps its own draft."}
                   </p>
                 </section>
               ) : null}
+
+              <div
+                data-testid="composer-context"
+                className={cn("composer-context truncate", theme.mutedCls)}
+                title={composerContextLabel}
+              >
+                {composerContextLabel}
+              </div>
+
               <textarea
                 ref={composer}
                 data-testid="rail-chat-input"
                 aria-label="Message"
                 rows={2}
                 style={{ fontSize: largeText ? 16 : 14 }}
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
+                value={activeDraft}
+                onChange={(e) => setDraft(activeDraftKey, e.target.value)}
                 onKeyDown={(e) => {
                   if (
                     e.key === "Enter" &&
@@ -1495,18 +1559,20 @@ export function CommandRail({
                   }
                 }}
                 placeholder={
-                  chatTarget === "shell"
-                    ? "Run a local shell command…"
-                    : `Ask ${chatTarget} about your project…`
+                  view === "chat" && selectedSession && !selectedSession.resumableCli
+                    ? `Reply to copy & focus ${selectedSession.source}…`
+                    : chatTarget === "shell"
+                      ? "Run a local shell command…"
+                      : `Message ${view === "chat" && activeThread ? activeThread.target : chatTarget}…`
                 }
               />
               <div className="tools">
-                {activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
+                {view === "chat" && activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
                   <strong className="text-amber-400">Write</strong>
                 ) : null}
                 <select
                   aria-label="Target agent"
-                  disabled={chatSending}
+                  disabled={chatSending || Boolean(view === "chat" && selectedSession)}
                   value={chatTarget}
                   onChange={(e) => setChatTarget(e.target.value as QuickCommandTarget)}
                 >
@@ -1537,7 +1603,7 @@ export function CommandRail({
                 <button
                   type="submit"
                   aria-label={chatTarget === "shell" ? "Run command" : "Send message"}
-                  disabled={chatSending || !chatInput.trim()}
+                  disabled={chatSending || !activeDraft.trim()}
                 >
                   <Icon name="send" className="size-4" />
                 </button>

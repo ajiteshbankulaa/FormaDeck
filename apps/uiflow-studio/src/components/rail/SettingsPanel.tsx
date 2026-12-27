@@ -7,26 +7,17 @@ import type {
   RailHandleStyle,
   RailPreferences,
   RailSide,
-  RailTabId,
   RailTheme,
   RailTrigger,
 } from "../../lib/types";
-import { Icon, type IconName } from "../icons";
+import { Icon } from "../icons";
 import type { RailThemeClasses } from "./types";
-
-const TAB_META: Array<{ id: RailTabId; label: string; icon: IconName }> = [
-  { id: "tasks", label: "Inbox", icon: "terminal" },
-  { id: "chats", label: "Agents", icon: "chat" },
-  { id: "deploy", label: "Activity", icon: "cloud" },
-  { id: "projects", label: "Workspace", icon: "folder" },
-];
 
 interface SettingsPanelProps {
   mode: "rail" | "popout";
   theme: RailThemeClasses;
   prefs: RailPreferences;
   onPatchConfig: (patch: Partial<EdgeRailConfig>) => void;
-  onToggleTab: (id: RailTabId) => void;
   onToggleChatbox: () => void;
   onOpenTools: () => void;
   onBack: () => void;
@@ -45,7 +36,6 @@ export function SettingsPanel({
   theme,
   prefs,
   onPatchConfig,
-  onToggleTab,
   onToggleChatbox,
   onOpenTools,
   onBack,
@@ -58,7 +48,7 @@ export function SettingsPanel({
   customSources,
   onSaveCustomSources,
 }: SettingsPanelProps) {
-  const { config, visibleTabs, showChatbox } = prefs;
+  const { config, showChatbox } = prefs;
   const { borderCls, divideCls, mutedCls, subtleBg, hoverBg, accentText } = theme;
   const [srcName, setSrcName] = useState("");
   const [srcFolder, setSrcFolder] = useState("");
@@ -197,32 +187,20 @@ export function SettingsPanel({
 
       <section className="space-y-1.5">
         <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
-          Visible Tabs &amp; Modules
+          Interface
         </div>
         <div className={cn("divide-y rounded-md border", borderCls, divideCls)}>
-          {TAB_META.map((tab) => (
-            <label
-              key={tab.id}
-              className="flex cursor-pointer items-center justify-between px-2.5 py-1.5"
-            >
-              <span className="flex items-center gap-2">
-                <Icon name={tab.icon} className={cn("h-3 w-3", mutedCls)} />
-                <span>{tab.label}</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={visibleTabs[tab.id]}
-                data-testid={`toggle-tab-${tab.id}`}
-                onChange={() => onToggleTab(tab.id)}
-              />
-            </label>
-          ))}
           <label className="flex cursor-pointer items-center justify-between px-2.5 py-1.5">
             <span className="flex items-center gap-2">
               <Icon name="send" className={cn("h-3 w-3", mutedCls)} />
               <span>Bottom Chatbox</span>
             </span>
-            <input type="checkbox" checked={showChatbox} onChange={onToggleChatbox} />
+            <input
+              type="checkbox"
+              data-testid="toggle-chatbox"
+              checked={showChatbox}
+              onChange={onToggleChatbox}
+            />
           </label>
         </div>
       </section>
