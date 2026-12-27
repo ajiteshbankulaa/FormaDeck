@@ -7,6 +7,7 @@
 //! - Interactive TUI CLIs (`freebuff`, `aider`, `goose`, `amp`, `kiro`, `cline`, `q`, `plandex`, `mentat`)
 //! - Any user-registered custom CLI binary stored in `~/.uiflow/custom_agents.json`
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -369,6 +370,197 @@ pub fn antigravity_create_conversation(
     Err("Antigravity direct creation needs ANTIGRAVITY_LS_ADDRESS + ANTIGRAVITY_CSRF_TOKEN (when launched inside Antigravity) or the `agy` CLI installed on PATH.".to_string())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModels {
+    pub models_by_agent: HashMap<String, Vec<String>>,
+    pub defaults_by_agent: HashMap<String, String>,
+}
+
+fn push_unique(list: &mut Vec<String>, model: &str) {
+    let trimmed = model.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return;
+    }
+    if !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_string());
+    }
+}
+
+fn parse_toml_model(toml_text: &str) -> Option<String> {
+    for line in toml_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let cleaned = val.trim().trim_matches('"').trim_matches('\'');
+                if !cleaned.is_empty() && cleaned.len() <= 80 {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_models_from_json_value(val: &Value, out: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if (k == "model" || k == "slug") && v.is_string() {
+                    if let Some(s) = v.as_str() {
+                        if !s.contains(' ') && s.len() <= 80 && (s.contains('-') || s.starts_with("gpt") || s.starts_with("o3") || s.starts_with("o4") || s.starts_with("claude") || s.starts_with("gemini")) {
+                            push_unique(out, s);
+                        }
+                    }
+                } else if matches!(k.as_str(), "models" | "data" | "payload" | "message") {
+                    extract_models_from_json_value(v, out);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter().take(60) {
+                extract_models_from_json_value(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_recent_jsonl_models(dir: &std::path::Path, depth: usize, max_files: usize, out: &mut Vec<String>) {
+    if depth == 0 || max_files == 0 || !dir.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    fn walk(d: &std::path::Path, rem: usize, acc: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+        if rem == 0 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(d) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, rem - 1, acc);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+                    acc.push((m, p));
+                }
+            }
+        }
+    }
+    walk(dir, depth, &mut files);
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, path) in files.into_iter().take(max_files) {
+        let Ok(file) = fs::File::open(&path) else { continue };
+        let mut buf = vec![0u8; 16 * 1024];
+        let Ok(n) = (&file).read(&mut buf) else { continue };
+        let head = String::from_utf8_lossy(&buf[..n]);
+        for line in head.lines().take(20) {
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                extract_models_from_json_value(&v, out);
+            }
+        }
+    }
+}
+
+pub fn discover_models() -> DiscoveredModels {
+    let mut models_by_agent: HashMap<String, Vec<String>> = HashMap::new();
+    let mut defaults_by_agent: HashMap<String, String> = HashMap::new();
+
+    if let Some(home) = user_home_dir() {
+        // Codex: config.toml default + models_cache.json + recent session heads
+        let mut codex = Vec::new();
+        let codex_dir = home.join(".codex");
+        if let Ok(toml_raw) = fs::read_to_string(codex_dir.join("config.toml")) {
+            if let Some(def) = parse_toml_model(&toml_raw) {
+                push_unique(&mut codex, &def);
+                defaults_by_agent.insert("codex".to_string(), def);
+            }
+        }
+        if let Ok(cache_raw) = fs::read_to_string(codex_dir.join("models_cache.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&cache_raw) {
+                extract_models_from_json_value(&val, &mut codex);
+            }
+        }
+        scan_recent_jsonl_models(&codex_dir.join("sessions"), 4, 8, &mut codex);
+        if !codex.is_empty() {
+            models_by_agent.insert("codex".to_string(), codex);
+        }
+
+        // Gemini CLI: settings.json + recent chats
+        let mut gemini = Vec::new();
+        if let Ok(raw) = fs::read_to_string(home.join(".gemini").join("settings.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(def) = val
+                    .pointer("/model/name")
+                    .or_else(|| val.get("model"))
+                    .and_then(Value::as_str)
+                {
+                    push_unique(&mut gemini, def);
+                    defaults_by_agent.insert("gemini".to_string(), def.to_string());
+                }
+            }
+        }
+        push_unique(&mut gemini, "gemini-2.5-pro");
+        push_unique(&mut gemini, "gemini-2.5-flash");
+        models_by_agent.insert("gemini".to_string(), gemini);
+
+        // Claude Code: settings.json + recent project sessions
+        let mut claude = Vec::new();
+        let claude_dir = home.join(".claude");
+        if let Ok(raw) = fs::read_to_string(claude_dir.join("settings.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(def) = val.get("model").and_then(Value::as_str) {
+                    push_unique(&mut claude, def);
+                    defaults_by_agent.insert("claude".to_string(), def.to_string());
+                }
+            }
+        }
+        scan_recent_jsonl_models(&claude_dir.join("projects"), 3, 8, &mut claude);
+        if !claude.is_empty() {
+            models_by_agent.insert("claude".to_string(), claude);
+        }
+
+        // OpenCode: ~/.config/opencode/opencode.json
+        let mut opencode = Vec::new();
+        for p in [
+            home.join(".config").join("opencode").join("opencode.json"),
+            std::env::var_os("APPDATA")
+                .map(|a| PathBuf::from(a).join("opencode").join("opencode.json"))
+                .unwrap_or_default(),
+        ] {
+            if p.is_file() {
+                if let Ok(raw) = fs::read_to_string(p) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(def) = val.get("model").and_then(Value::as_str) {
+                            push_unique(&mut opencode, def);
+                            defaults_by_agent.insert("opencode".to_string(), def.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if !opencode.is_empty() {
+            models_by_agent.insert("opencode".to_string(), opencode);
+        }
+    }
+
+    // Antigravity ConversationService documented aliases
+    models_by_agent.insert(
+        "antigravity".to_string(),
+        vec!["flash".into(), "pro".into(), "flash_lite".into()],
+    );
+    defaults_by_agent.insert("antigravity".to_string(), "flash".to_string());
+
+    DiscoveredModels {
+        models_by_agent,
+        defaults_by_agent,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +582,15 @@ mod tests {
         assert!(list.iter().any(|a| a.id == "antigravity" && a.mode == "api"));
         assert!(list.iter().any(|a| a.id == "freebuff" && a.mode == "interactive"));
         assert!(list.iter().any(|a| a.id == "aider" && a.mode == "interactive"));
+    }
+
+    #[test]
+    fn parses_codex_toml_default_model_and_deduplicates() {
+        let toml = "personality = \"pragmatic\"\nmodel = \"gpt-6.3-astra\"\n[windows]\nmodel = \"ignored\"\n";
+        assert_eq!(parse_toml_model(toml).as_deref(), Some("gpt-6.3-astra"));
+        let mut list = Vec::new();
+        push_unique(&mut list, "gpt-6.3-astra");
+        push_unique(&mut list, "gpt-6.3-astra");
+        assert_eq!(list.len(), 1);
     }
 }

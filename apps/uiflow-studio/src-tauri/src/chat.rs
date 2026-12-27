@@ -92,6 +92,12 @@ fn pick_error_line(lines: &[String]) -> Option<String> {
             || s.starts_with("file:///")
             || s.starts_with("Node.js ")
             || s.starts_with("See: https://")
+            || s.starts_with("+ CategoryInfo")
+            || s.starts_with("+ FullyQualifiedErrorId")
+            || s.starts_with("+ ~")
+            || s.starts_with("At line:")
+            || s.starts_with("Hook system message:")
+            || s.starts_with("Warning: At line:")
     };
     let is_key_error = |s: &str| {
         let l = s.to_ascii_lowercase();

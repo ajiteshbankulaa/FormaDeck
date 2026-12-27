@@ -979,6 +979,21 @@ export interface CustomAgentSpec {
   argsTemplate?: string | null;
 }
 
+export interface DiscoveredModels {
+  modelsByAgent: Record<string, string[]>;
+  defaultsByAgent: Record<string, string>;
+}
+
+export async function discoverModels(): Promise<DiscoveredModels> {
+  if (!isTauriRuntime()) return { modelsByAgent: {}, defaultsByAgent: {} };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<DiscoveredModels>("uiflow_discover_models");
+  } catch {
+    return { modelsByAgent: {}, defaultsByAgent: {} };
+  }
+}
+
 export async function discoverAgents(): Promise<AgentAdapterInfo[]> {
   if (!isTauriRuntime()) return [];
   try {

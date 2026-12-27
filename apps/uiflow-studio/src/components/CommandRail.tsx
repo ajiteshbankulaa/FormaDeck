@@ -14,6 +14,7 @@ import {
   createAntigravityConversation,
   createGitWorktree,
   discoverAgents,
+  discoverModels,
   dismissSwarmQuestion,
   EMPTY_SWARM_SNAPSHOT,
   exportSwarmAudit,
@@ -47,6 +48,7 @@ import {
   type AgentAdapterInfo,
   type CustomSessionSource,
   type DeploymentsSnapshot,
+  type DiscoveredModels,
   type GitDetailsSnapshot,
   type LiveActivitySnapshot,
   type ProjectInfo,
@@ -138,11 +140,18 @@ export function CommandRail({
   );
   const [swarm, setSwarm] = useState<SwarmSnapshot>(EMPTY_SWARM_SNAPSHOT);
   const [adapters, setAdapters] = useState<AgentAdapterInfo[]>([]);
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModels>({
+    modelsByAgent: {},
+    defaultsByAgent: {},
+  });
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState("");
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     void discoverAgents().then(setAdapters);
+    void discoverModels().then(setDiscoveredModels);
   }, [settingsOpen]);
 
   const targetOptions = useMemo<QuickCommandTarget[]>(() => {
@@ -1191,7 +1200,22 @@ export function CommandRail({
       : `new:${activeRepoRoot ?? "global"}`;
   const activeDraft = draftsByKey[activeDraftKey] ?? "";
   const activeAttachments = attachmentsByKey[activeDraftKey] ?? [];
-  const availableModels = MODEL_OPTIONS[chatTarget] ?? [{ value: "auto", label: "Auto" }];
+  const availableModels = useMemo(() => {
+    const defaultId = discoveredModels.defaultsByAgent[chatTarget];
+    const discovered = discoveredModels.modelsByAgent[chatTarget] ?? [];
+    const fallback = (MODEL_OPTIONS[chatTarget] ?? [])
+      .map((m) => m.value)
+      .filter((v) => v !== "auto");
+    const ids = [...new Set([...discovered, ...(discovered.length === 0 ? fallback : [])])];
+    if (chatModel !== "auto" && !ids.includes(chatModel)) {
+      ids.unshift(chatModel);
+    }
+    return [
+      { value: "auto", label: defaultId ? `Auto (${defaultId})` : "Auto" },
+      ...ids.map((id) => ({ value: id, label: id })),
+      { value: "__custom__", label: "Custom model…" },
+    ];
+  }, [discoveredModels, chatTarget, chatModel]);
 
   const composerContextLabel =
     view === "chat" && selectedSession
@@ -1940,6 +1964,47 @@ export function CommandRail({
                       : `Message ${chatTarget}…`
                 }
               />
+              {customModelOpen ? (
+                <div className="mb-1.5 flex gap-1">
+                  <input
+                    aria-label="Custom model ID"
+                    placeholder="e.g. gpt-6.3-astra"
+                    value={customModelDraft}
+                    onChange={(e) => setCustomModelDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const val = customModelDraft.trim();
+                        if (val) {
+                          setChatModel(val);
+                          localStorage.setItem("fd.model", val);
+                        }
+                        setCustomModelOpen(false);
+                        setCustomModelDraft("");
+                      } else if (e.key === "Escape") {
+                        setCustomModelOpen(false);
+                      }
+                    }}
+                    className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-0.5 font-mono text-[11px]", theme.borderCls)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = customModelDraft.trim();
+                      if (val) {
+                        setChatModel(val);
+                        localStorage.setItem("fd.model", val);
+                      }
+                      setCustomModelOpen(false);
+                      setCustomModelDraft("");
+                    }}
+                    className={cn("rounded border px-2 py-0.5 text-[11px]", theme.borderCls, theme.hoverBg)}
+                  >
+                    Set
+                  </button>
+                </div>
+              ) : null}
+
               <div className="tools flex-wrap">
                 {view === "chat" && activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
                   <strong className="text-amber-400">Write</strong>
@@ -1963,6 +2028,11 @@ export function CommandRail({
                       disabled={chatSending}
                       value={chatModel}
                       onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setCustomModelOpen(true);
+                          return;
+                        }
+                        setCustomModelOpen(false);
                         setChatModel(e.target.value);
                         localStorage.setItem("fd.model", e.target.value);
                       }}

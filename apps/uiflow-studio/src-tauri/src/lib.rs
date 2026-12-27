@@ -419,6 +419,13 @@ async fn uiflow_discover_agents() -> Result<Vec<adapters::AgentAdapterInfo>, Str
 }
 
 #[tauri::command]
+async fn uiflow_discover_models() -> Result<adapters::DiscoveredModels, String> {
+    tauri::async_runtime::spawn_blocking(adapters::discover_models)
+        .await
+        .map_err(|err| format!("Model discovery failed: {err}"))
+}
+
+#[tauri::command]
 fn uiflow_save_custom_agent(
     label: String,
     binary: String,
@@ -530,6 +537,7 @@ pub fn run() {
             uiflow_license_activate,
             uiflow_license_clear,
             uiflow_discover_agents,
+            uiflow_discover_models,
             uiflow_save_custom_agent,
             uiflow_remove_custom_agent,
             uiflow_launch_interactive_agent,
