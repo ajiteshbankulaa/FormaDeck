@@ -165,7 +165,17 @@ export interface SessionTranscriptEntry {
   time: string;
 }
 
-export type QuickCommandTarget = "shell" | "codex" | "gemini" | "claude" | "opencode" | "copilot" | "cursor-agent";
+export type QuickCommandTarget =
+  | "shell"
+  | "codex"
+  | "gemini"
+  | "claude"
+  | "opencode"
+  | "copilot"
+  | "cursor-agent"
+  | "antigravity"
+  | "freebuff"
+  | (string & {});
 
 export interface LiveActivitySnapshot {
   runningApps: string[];
@@ -947,5 +957,99 @@ export async function clearLicense(): Promise<EntitlementState> {
     return await invoke<EntitlementState>("uiflow_license_clear");
   } catch {
     return FREE_ENTITLEMENTS;
+  }
+}
+
+// ── Generalist Agent Adapters ──────────────────────────────────────────────
+
+export interface AgentAdapterInfo {
+  id: string;
+  label: string;
+  mode: "stream" | "api" | "interactive";
+  installed: boolean;
+  resumable: boolean;
+  binary?: string | null;
+  description: string;
+}
+
+export interface CustomAgentSpec {
+  id: string;
+  label: string;
+  binary: string;
+  argsTemplate?: string | null;
+}
+
+export async function discoverAgents(): Promise<AgentAdapterInfo[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<AgentAdapterInfo[]>("uiflow_discover_agents");
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomAgent(
+  label: string,
+  binary: string,
+): Promise<{ ok: true; list: CustomAgentSpec[] } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) return { ok: false, error: "Desktop app required." };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const list = await invoke<CustomAgentSpec[]>("uiflow_save_custom_agent", { label, binary });
+    return { ok: true, list };
+  } catch (err) {
+    return { ok: false, error: toErrorMessage(err, "Failed saving custom agent") };
+  }
+}
+
+export async function removeCustomAgent(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("uiflow_remove_custom_agent", { id });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function launchInteractiveAgent(
+  agentId: string,
+  cwd?: string | null,
+  sessionId?: string | null,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) return { ok: false, error: "Desktop app required." };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const message = await invoke<string>("uiflow_launch_interactive_agent", {
+      agentId,
+      cwd: cwd ?? null,
+      sessionId: sessionId ?? null,
+    });
+    return { ok: true, message };
+  } catch (err) {
+    return { ok: false, error: toErrorMessage(err, "Launch failed") };
+  }
+}
+
+export async function createAntigravityConversation(
+  projectPath: string | undefined,
+  title: string | undefined,
+  model: string | undefined,
+  prompt: string,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) return { ok: false, error: "Desktop app required." };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const data = await invoke<Record<string, unknown>>("uiflow_antigravity_create_conversation", {
+      projectPath: projectPath ?? null,
+      title: title ?? null,
+      model: model ?? null,
+      prompt,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: toErrorMessage(err, "Antigravity launch failed") };
   }
 }

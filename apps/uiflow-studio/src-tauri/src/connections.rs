@@ -97,6 +97,10 @@ pub async fn scan_tools(watches: Vec<String>) -> Result<Inventory, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let tools = [
             ("Freebuff", "freebuff"),
+            ("Antigravity CLI", "agy"),
+            ("Aider", "aider"),
+            ("Goose", "goose"),
+            ("Amp", "amp"),
             ("GitHub CLI", "gh"),
             ("VS Code", "code"),
             ("GitHub Copilot", "copilot"),

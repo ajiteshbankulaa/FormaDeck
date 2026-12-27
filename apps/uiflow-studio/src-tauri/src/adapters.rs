@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Generalist Agent Adapter & Auto-Discovery Engine.
+//!
+//! Discovers and launches every compatible agentic CLI or API on the machine:
+//! - Headless streaming CLIs (`codex`, `gemini`, `claude`, `opencode`, `copilot`, `cursor-agent`)
+//! - Antigravity native `ConversationService` HTTP+JSON API (and `agy` CLI)
+//! - Interactive TUI CLIs (`freebuff`, `aider`, `goose`, `amp`, `kiro`, `cline`, `q`, `plandex`, `mentat`)
+//! - Any user-registered custom CLI binary stored in `~/.uiflow/custom_agents.json`
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::bridge::{find_binary_on_path, user_home_dir};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAdapterInfo {
+    pub id: String,
+    pub label: String,
+    /// `"stream"` | `"api"` | `"interactive"`
+    pub mode: String,
+    pub installed: bool,
+    pub resumable: bool,
+    pub binary: Option<String>,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAgentSpec {
+    pub id: String,
+    pub label: String,
+    pub binary: String,
+    #[serde(default)]
+    pub args_template: Option<String>,
+}
+
+fn custom_agents_path() -> Option<PathBuf> {
+    user_home_dir().map(|h| h.join(".uiflow").join("custom_agents.json"))
+}
+
+pub fn load_custom_agents() -> Vec<CustomAgentSpec> {
+    custom_agents_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<Vec<CustomAgentSpec>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn persist_custom_agents(list: &[CustomAgentSpec]) -> Result<(), String> {
+    let path = custom_agents_path().ok_or_else(|| "Home directory unavailable.".to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let raw = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+    fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+pub fn validate_binary_name(bin: &str) -> Result<String, String> {
+    let trimmed = bin.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("Binary name must be 1–64 characters.".to_string());
+    }
+    if !trimmed
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    {
+        return Err("Binary name may only contain letters, numbers, '.', '_', and '-'.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn antigravity_api_env() -> Option<(String, String, Option<String>)> {
+    let addr = std::env::var("ANTIGRAVITY_LS_ADDRESS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let token = std::env::var("ANTIGRAVITY_CSRF_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let project = std::env::var("ANTIGRAVITY_PROJECT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    Some((addr.trim().to_string(), token.trim().to_string(), project))
+}
+
+fn has_binary(bin: &str) -> bool {
+    find_binary_on_path(&[bin]).is_some()
+}
+
+pub fn discover_agents() -> Vec<AgentAdapterInfo> {
+    let mut out = Vec::new();
+
+    let stream_specs: &[(&str, &str, &str)] = &[
+        ("codex", "Codex", "Streaming headless CLI with session resume"),
+        ("gemini", "Gemini CLI", "Streaming headless CLI with session resume"),
+        ("claude", "Claude Code", "Streaming headless CLI with session resume"),
+        ("opencode", "OpenCode", "Streaming headless CLI with session resume"),
+        ("copilot", "GitHub Copilot", "Headless JSON CLI with session resume"),
+        ("cursor-agent", "Cursor Agent", "Streaming headless CLI with session resume"),
+    ];
+    for (id, label, desc) in stream_specs {
+        out.push(AgentAdapterInfo {
+            id: (*id).to_string(),
+            label: (*label).to_string(),
+            mode: "stream".to_string(),
+            installed: has_binary(id),
+            resumable: true,
+            binary: Some((*id).to_string()),
+            description: (*desc).to_string(),
+        });
+    }
+
+    let ag_api = antigravity_api_env().is_some();
+    let agy_cli = has_binary("agy");
+    out.push(AgentAdapterInfo {
+        id: "antigravity".to_string(),
+        label: "Antigravity".to_string(),
+        mode: "api".to_string(),
+        installed: ag_api || agy_cli,
+        resumable: true,
+        binary: agy_cli.then(|| "agy".to_string()),
+        description: if ag_api {
+            "Connected to Antigravity ConversationService API"
+        } else if agy_cli {
+            "Connected via agy CLI"
+        } else {
+            "Needs ANTIGRAVITY_LS_ADDRESS env or agy CLI on PATH"
+        }
+        .to_string(),
+    });
+
+    let interactive_specs: &[(&str, &str, bool, &str)] = &[
+        ("freebuff", "Freebuff", true, "Interactive TUI (--cwd / --continue)"),
+        ("aider", "Aider", false, "Interactive terminal coding agent"),
+        ("goose", "Goose", false, "Interactive terminal coding agent"),
+        ("amp", "Amp", false, "Interactive terminal coding agent"),
+        ("kiro", "Kiro CLI", false, "Interactive terminal coding agent"),
+        ("cline", "Cline CLI", false, "Interactive terminal coding agent"),
+        ("q", "Amazon Q", false, "Interactive terminal coding agent"),
+        ("plandex", "Plandex", false, "Interactive terminal coding agent"),
+        ("mentat", "Mentat", false, "Interactive terminal coding agent"),
+    ];
+    for (id, label, resumable, desc) in interactive_specs {
+        out.push(AgentAdapterInfo {
+            id: (*id).to_string(),
+            label: (*label).to_string(),
+            mode: "interactive".to_string(),
+            installed: has_binary(id),
+            resumable: *resumable,
+            binary: Some((*id).to_string()),
+            description: (*desc).to_string(),
+        });
+    }
+
+    for custom in load_custom_agents() {
+        out.push(AgentAdapterInfo {
+            id: custom.id,
+            label: custom.label,
+            mode: "interactive".to_string(),
+            installed: has_binary(&custom.binary),
+            resumable: false,
+            binary: Some(custom.binary),
+            description: "Custom CLI agent".to_string(),
+        });
+    }
+
+    out
+}
+
+pub fn save_custom_agent(label: String, binary: String) -> Result<Vec<CustomAgentSpec>, String> {
+    let clean_label = label.trim();
+    if clean_label.is_empty() {
+        return Err("Agent label is required.".to_string());
+    }
+    let clean_bin = validate_binary_name(&binary)?;
+    let id = format!(
+        "custom-{}",
+        clean_bin.to_ascii_lowercase()
+    );
+    let mut list = load_custom_agents();
+    list.retain(|item| item.id != id);
+    list.push(CustomAgentSpec {
+        id,
+        label: clean_label.to_string(),
+        binary: clean_bin,
+        args_template: None,
+    });
+    persist_custom_agents(&list)?;
+    Ok(list)
+}
+
+pub fn remove_custom_agent(id: String) -> Result<Vec<CustomAgentSpec>, String> {
+    let mut list = load_custom_agents();
+    list.retain(|item| item.id != id);
+    persist_custom_agents(&list)?;
+    Ok(list)
+}
+
+fn allowed_interactive_binary(agent_id: &str) -> Result<String, String> {
+    match agent_id {
+        "antigravity" | "agy" => return Ok("agy".to_string()),
+        "freebuff" | "aider" | "goose" | "amp" | "kiro" | "cline" | "q" | "plandex" | "mentat" => {
+            return Ok(agent_id.to_string());
+        }
+        _ => {}
+    }
+    if let Some(custom) = load_custom_agents().into_iter().find(|c| c.id == agent_id) {
+        return validate_binary_name(&custom.binary);
+    }
+    Err(format!("Unknown interactive agent '{agent_id}'."))
+}
+
+pub fn launch_interactive_agent(
+    agent_id: String,
+    cwd: Option<String>,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    let binary = allowed_interactive_binary(&agent_id)?;
+    let resolved = find_binary_on_path(&[&binary])
+        .ok_or_else(|| format!("'{binary}' was not found on PATH. Install it first."))?;
+
+    let mut args: Vec<String> = Vec::new();
+    if binary == "freebuff" {
+        if let Some(ref dir) = cwd {
+            if !dir.trim().is_empty() {
+                args.push("--cwd".to_string());
+                args.push(dir.trim().to_string());
+            }
+        }
+        if let Some(ref sid) = session_id {
+            if !sid.trim().is_empty()
+                && sid
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            {
+                args.push("--continue".to_string());
+                args.push(sid.trim().to_string());
+            }
+        }
+    }
+
+    let workdir = cwd
+        .filter(|d| !d.trim().is_empty() && std::path::Path::new(d.trim()).is_dir())
+        .or_else(|| user_home_dir().map(|h| h.display().to_string()))
+        .unwrap_or_default();
+
+    #[cfg(windows)]
+    {
+        if let Some(wt) = find_binary_on_path(&["wt"]) {
+            let mut cmd = Command::new(wt);
+            if !workdir.is_empty() {
+                cmd.args(["-d", &workdir]);
+            }
+            cmd.arg(&resolved);
+            cmd.args(&args);
+            cmd.spawn().map_err(|e| format!("Could not launch terminal: {e}"))?;
+        } else {
+            // Pass binary and args via env vars so zero shell interpolation occurs.
+            let mut cmd = Command::new("powershell.exe");
+            if !workdir.is_empty() {
+                cmd.current_dir(&workdir);
+            }
+            cmd.env("FD_AGENT_BIN", &resolved);
+            cmd.env("FD_AGENT_ARGS", serde_json::to_string(&args).unwrap_or_else(|_| "[]".into()));
+            cmd.args([
+                "-NoExit",
+                "-NoProfile",
+                "-Command",
+                "$a = ConvertFrom-Json $env:FD_AGENT_ARGS; & $env:FD_AGENT_BIN @a",
+            ]);
+            cmd.spawn().map_err(|e| format!("Could not launch PowerShell: {e}"))?;
+        }
+        Ok(format!("Launched {binary} in terminal"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        cmd.args(["-a", "Terminal", &workdir]);
+        let _ = (resolved, args);
+        cmd.spawn().map_err(|e| format!("Could not launch Terminal: {e}"))?;
+        Ok(format!("Opened Terminal for {binary}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut cmd = Command::new("x-terminal-emulator");
+        if !workdir.is_empty() {
+            cmd.current_dir(&workdir);
+        }
+        cmd.arg("-e").arg(&resolved).args(&args);
+        cmd.spawn().map_err(|e| format!("Could not launch terminal: {e}"))?;
+        Ok(format!("Launched {binary} in terminal"))
+    }
+}
+
+/// Creates a real Antigravity conversation inside the Projects sidebar via the
+/// official documented `ConversationService` Connect HTTP+JSON API when
+/// `ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN` are available, or falls
+/// back to launching `agy` CLI if installed on `PATH`.
+pub fn antigravity_create_conversation(
+    project_path: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    prompt: String,
+) -> Result<Value, String> {
+    if prompt.trim().is_empty() {
+        return Err("Prompt cannot be empty.".to_string());
+    }
+    if let Some((addr, csrf, env_project)) = antigravity_api_env() {
+        let model_alias = match model.as_deref() {
+            Some("gemini-2.5-pro") | Some("pro") => "pro",
+            Some("flash_lite") => "flash_lite",
+            _ => "flash",
+        };
+        let mut body_obj = json!({
+            "model": model_alias,
+            "prompt": [{ "text": prompt.trim() }],
+        });
+        if let Some(pid) = env_project {
+            body_obj["projectId"] = Value::String(pid);
+        }
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            body_obj["title"] = Value::String(t.trim().chars().take(64).collect());
+        }
+        let body = serde_json::to_string(&body_obj).map_err(|e| e.to_string())?;
+        let mut stream = TcpStream::connect(&addr)
+            .map_err(|e| format!("Could not connect to Antigravity server at {addr}: {e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let req = format!(
+            "POST /product.v1.ConversationService/CreateConversation HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             Content-Type: application/json\r\n\
+             Connect-Protocol-Version: 1\r\n\
+             x-antigravity-csrf-token: {csrf}\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| format!("Failed sending request to Antigravity: {e}"))?;
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| format!("Failed reading Antigravity response: {e}"))?;
+        let (head, resp_body) = resp
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| "Malformed HTTP response from Antigravity.".to_string())?;
+        let status_ok = head.lines().next().is_some_and(|l| l.contains(" 200 "));
+        if !status_ok {
+            return Err(format!("Antigravity API rejected request: {}", resp_body.trim()));
+        }
+        return serde_json::from_str::<Value>(resp_body)
+            .map_err(|_| "Invalid JSON response from Antigravity.".to_string());
+    }
+
+    if has_binary("agy") {
+        let msg = launch_interactive_agent("agy".to_string(), project_path, None)?;
+        return Ok(json!({ "launchedCli": true, "message": msg }));
+    }
+
+    Err("Antigravity direct creation needs ANTIGRAVITY_LS_ADDRESS + ANTIGRAVITY_CSRF_TOKEN (when launched inside Antigravity) or the `agy` CLI installed on PATH.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_safe_binary_names_and_rejects_injection() {
+        assert_eq!(validate_binary_name("aider").unwrap(), "aider");
+        assert_eq!(validate_binary_name("my-agent_2.0").unwrap(), "my-agent_2.0");
+        assert!(validate_binary_name("").is_err());
+        assert!(validate_binary_name("aider && calc").is_err());
+        assert!(validate_binary_name("../evil").is_err());
+        assert!(validate_binary_name("C:\\evil.exe").is_err());
+    }
+
+    #[test]
+    fn discovers_builtin_streaming_api_and_interactive_agents() {
+        let list = discover_agents();
+        assert!(list.iter().any(|a| a.id == "codex" && a.mode == "stream"));
+        assert!(list.iter().any(|a| a.id == "antigravity" && a.mode == "api"));
+        assert!(list.iter().any(|a| a.id == "freebuff" && a.mode == "interactive"));
+        assert!(list.iter().any(|a| a.id == "aider" && a.mode == "interactive"));
+    }
+}

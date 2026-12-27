@@ -4,6 +4,7 @@
 //! providing unified Projects, Chats, Tasks, and Cloud/Deploy control across
 //! local dev tools and coding agents.
 
+mod adapters;
 mod bridge;
 mod chat;
 mod connections;
@@ -410,6 +411,53 @@ fn uiflow_license_clear() -> Result<licensing::EntitlementState, String> {
     licensing::clear_license()
 }
 
+#[tauri::command]
+async fn uiflow_discover_agents() -> Result<Vec<adapters::AgentAdapterInfo>, String> {
+    tauri::async_runtime::spawn_blocking(adapters::discover_agents)
+        .await
+        .map_err(|err| format!("Agent discovery failed: {err}"))
+}
+
+#[tauri::command]
+fn uiflow_save_custom_agent(
+    label: String,
+    binary: String,
+) -> Result<Vec<adapters::CustomAgentSpec>, String> {
+    adapters::save_custom_agent(label, binary)
+}
+
+#[tauri::command]
+fn uiflow_remove_custom_agent(id: String) -> Result<Vec<adapters::CustomAgentSpec>, String> {
+    adapters::remove_custom_agent(id)
+}
+
+#[tauri::command]
+async fn uiflow_launch_interactive_agent(
+    agent_id: String,
+    cwd: Option<String>,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapters::launch_interactive_agent(agent_id, cwd, session_id)
+    })
+    .await
+    .map_err(|err| format!("Launch task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn uiflow_antigravity_create_conversation(
+    project_path: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    prompt: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapters::antigravity_create_conversation(project_path, title, model, prompt)
+    })
+    .await
+    .map_err(|err| format!("Antigravity task failed: {err}"))?
+}
+
 pub fn run() {
     let bridge_runtime = bridge::BridgeRuntime::default();
     let setup_runtime = bridge_runtime.clone();
@@ -481,6 +529,11 @@ pub fn run() {
             uiflow_license_get_entitlements,
             uiflow_license_activate,
             uiflow_license_clear,
+            uiflow_discover_agents,
+            uiflow_save_custom_agent,
+            uiflow_remove_custom_agent,
+            uiflow_launch_interactive_agent,
+            uiflow_antigravity_create_conversation,
         ])
         .on_window_event(|window, event| {
             if window.label() == overlays::MAIN_LABEL {

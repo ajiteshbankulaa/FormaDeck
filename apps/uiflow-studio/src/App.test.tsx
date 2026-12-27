@@ -190,4 +190,16 @@ describe("FormaDeck Edge Command Rail", () => {
     fireEvent.click(screen.getByLabelText("Remove diagram.png"));
     await waitFor(() => expect(screen.queryByTestId("attachment-chip")).toBeNull());
   });
+
+  it("includes antigravity in target selector and shows Custom Agent CLIs in Settings", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+
+    fireEvent.change(screen.getByLabelText("Target agent"), { target: { value: "antigravity" } });
+    expect(screen.getByLabelText("Target agent")).toHaveValue("antigravity");
+
+    fireEvent.click(screen.getByLabelText("Rail settings"));
+    expect(await screen.findByTestId("custom-agents-section")).toBeVisible();
+    expect(screen.getByLabelText("Agent binary")).toBeVisible();
+  });
 });

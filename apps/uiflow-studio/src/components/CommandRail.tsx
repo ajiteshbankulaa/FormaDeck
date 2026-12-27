@@ -11,7 +11,9 @@ import { defaultPolicy, notify, outcome, stopManaged, type Policy } from "../lib
 import {
   answerSwarmQuestion,
   commitGitAll,
+  createAntigravityConversation,
   createGitWorktree,
+  discoverAgents,
   dismissSwarmQuestion,
   EMPTY_SWARM_SNAPSHOT,
   exportSwarmAudit,
@@ -26,6 +28,7 @@ import {
   focusAppWindow,
   isTauriRuntime,
   killProcessNative,
+  launchInteractiveAgent,
   openExternalUrlNative,
   openLocalUrlNative,
   openPopoutWindow,
@@ -41,6 +44,7 @@ import {
   setSwarmMode,
   updateRailConfig,
   verifySwarmTask,
+  type AgentAdapterInfo,
   type CustomSessionSource,
   type DeploymentsSnapshot,
   type GitDetailsSnapshot,
@@ -133,8 +137,30 @@ export function CommandRail({
     initialTab === "chats" ? "chat" : "folders",
   );
   const [swarm, setSwarm] = useState<SwarmSnapshot>(EMPTY_SWARM_SNAPSHOT);
+  const [adapters, setAdapters] = useState<AgentAdapterInfo[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    void discoverAgents().then(setAdapters);
+  }, [settingsOpen]);
+
+  const targetOptions = useMemo<QuickCommandTarget[]>(() => {
+    const base = new Set<string>([
+      "codex",
+      "gemini",
+      "claude",
+      "opencode",
+      "copilot",
+      "cursor-agent",
+      "antigravity",
+    ]);
+    for (const a of adapters) {
+      if (a.installed || a.id.startsWith("custom-")) base.add(a.id);
+    }
+    base.add("shell");
+    return [...base] as QuickCommandTarget[];
+  }, [adapters]);
   const [panel, setPanel] = useState<"tools" | "review" | "runtime" | null>(() =>
     initialTab === "deploy" ? "runtime" : null,
   );
@@ -861,6 +887,44 @@ export function CommandRail({
         if (!res.ok) throw new Error(res.error);
         finalState = res.result.ok ? "complete" : "failure";
         update({ text: res.result.stdout || res.result.stderr || "(no output)", ok: res.result.ok });
+      } else if (target === "antigravity") {
+        const res = await createAntigravityConversation(
+          root,
+          text.slice(0, 56),
+          chatModel !== "auto" ? chatModel : undefined,
+          text || "Analyze the attached image(s).",
+        );
+        if (!res.ok) throw new Error(res.error);
+        const conv = res.data.conversation as Record<string, unknown> | undefined;
+        const convId = typeof conv?.id === "string" ? conv.id : undefined;
+        const launchedCli = res.data.launchedCli === true;
+        finalState = "complete";
+        update(
+          {
+            text: launchedCli
+              ? String(res.data.message || "Launched Antigravity CLI (agy) in terminal.")
+              : convId
+                ? `Created Antigravity conversation (${convId.slice(0, 8)}) — running in Antigravity Projects.`
+                : "Created conversation in Antigravity.",
+            ok: true,
+          },
+          convId,
+        );
+      } else if (adapters.some((a) => a.id === target && a.mode === "interactive")) {
+        if (text) {
+          try {
+            await navigator.clipboard?.writeText(text);
+          } catch {
+            // clipboard optional
+          }
+        }
+        const res = await launchInteractiveAgent(target, root, thread.session);
+        if (!res.ok) throw new Error(res.error);
+        finalState = "complete";
+        update({
+          text: `${res.message}${text ? " — prompt copied to clipboard." : ""}`,
+          ok: true,
+        });
       } else {
         const savedImages: string[] = [];
         for (const att of attachments) {
@@ -1886,7 +1950,7 @@ export function CommandRail({
                   value={chatTarget}
                   onChange={(e) => selectChatTarget(e.target.value as QuickCommandTarget)}
                 >
-                  {TARGET_OPTIONS.map((opt) => (
+                  {targetOptions.map((opt) => (
                     <option key={opt} value={opt}>
                       {opt}
                     </option>

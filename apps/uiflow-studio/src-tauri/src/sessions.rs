@@ -560,7 +560,7 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 last_message,
                 needs_reply,
                 last_is_final_turn,
-                None,
+                Some("antigravity".to_string()),
                 secs_ago,
                 ms,
                 Some(transcript),
@@ -878,7 +878,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 last_message,
                 needs_reply,
                 last_is_final_turn,
-                None,
+                (label == "Freebuff").then(|| "freebuff".to_string()),
                 secs_ago,
                 ms,
                 Some(path),
@@ -1228,7 +1228,7 @@ mod tests {
         assert_eq!(ag.len(), 1);
         assert_eq!(ag[0].project_name, "gamma");
         assert_eq!(ag[0].project_path.as_deref(), Some(r"c:\dev\gamma"));
-        assert!(ag[0].resumable_cli.is_none());
+        assert_eq!(ag[0].resumable_cli.as_deref(), Some("antigravity"));
 
         let custom = scan_custom_source(
             &CustomSessionSource {

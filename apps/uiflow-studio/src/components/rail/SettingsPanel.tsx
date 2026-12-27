@@ -4,13 +4,17 @@ import {
   activateLicense,
   clearLicense,
   DEFAULT_ESCALATION_CONFIG,
+  discoverAgents,
   FREE_ENTITLEMENTS,
   getEntitlements,
   getEscalationConfig,
   openExternalUrlNative,
   quitAppNative,
+  removeCustomAgent,
+  saveCustomAgent,
   saveEscalationConfig,
   sendRemoteEscalation,
+  type AgentAdapterInfo,
   type CustomSessionSource,
   type EntitlementState,
   type EscalationConfig,
@@ -73,10 +77,15 @@ export function SettingsPanel({
   const [licenseMsg, setLicenseMsg] = useState("");
   const [escalation, setEscalation] = useState<EscalationConfig>(DEFAULT_ESCALATION_CONFIG);
   const [escalationMsg, setEscalationMsg] = useState("");
+  const [adapters, setAdapters] = useState<AgentAdapterInfo[]>([]);
+  const [cliLabel, setCliLabel] = useState("");
+  const [cliBinary, setCliBinary] = useState("");
+  const [cliMsg, setCliMsg] = useState("");
 
   useEffect(() => {
     void getEntitlements().then(setEntitlement);
     void getEscalationConfig().then(setEscalation);
+    void discoverAgents().then(setAdapters);
   }, []);
 
   const handleAddSource = (e: FormEvent) => {
@@ -399,6 +408,80 @@ export function SettingsPanel({
           onChange={(e) => onChangeNotifications(e.target.checked)}
         />
       </label>
+
+      {/* Generalist Custom Agent CLIs */}
+      <section data-testid="custom-agents-section" className="space-y-2">
+        <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
+          Custom Agent CLIs
+        </div>
+        <p className={cn("text-[11.5px] leading-snug", mutedCls)}>
+          Auto-detects Codex, Gemini, Claude, OpenCode, Copilot, Cursor, Antigravity, Freebuff, Aider, Goose, Amp, and more. Add any other CLI binary on PATH below.
+        </p>
+        {adapters.filter((a) => a.id.startsWith("custom-")).length > 0 ? (
+          <ul className={cn("divide-y rounded-md border", borderCls, divideCls)}>
+            {adapters
+              .filter((a) => a.id.startsWith("custom-"))
+              .map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px]">
+                  <span className="truncate">
+                    <strong>{a.label}</strong>{" "}
+                    <code className={cn("font-mono text-[11px]", mutedCls)}>{a.binary}</code>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove agent ${a.label}`}
+                    onClick={() => void removeCustomAgent(a.id).then(() => discoverAgents().then(setAdapters))}
+                    className={cn("hover:text-[#ff6b7a]", mutedCls)}
+                  >
+                    <Icon name="trash" className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+          </ul>
+        ) : null}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!cliLabel.trim() || !cliBinary.trim()) return;
+            void saveCustomAgent(cliLabel.trim(), cliBinary.trim()).then((res) => {
+              if (res.ok) {
+                setCliLabel("");
+                setCliBinary("");
+                setCliMsg("Added — now available in target selector");
+                void discoverAgents().then(setAdapters);
+              } else {
+                setCliMsg(res.error);
+              }
+            });
+          }}
+          className={cn("space-y-1.5 rounded-md border p-2", borderCls, subtleBg)}
+        >
+          <div className="flex gap-1.5">
+            <input
+              aria-label="Agent label"
+              placeholder="Name (e.g. Goose)"
+              value={cliLabel}
+              onChange={(e) => setCliLabel(e.target.value)}
+              className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 text-[12px]", borderCls)}
+            />
+            <input
+              aria-label="Agent binary"
+              placeholder="binary on PATH"
+              value={cliBinary}
+              onChange={(e) => setCliBinary(e.target.value)}
+              className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[11.5px]", borderCls)}
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!cliLabel.trim() || !cliBinary.trim()}
+            className={cn("w-full rounded border py-1 text-[12px] font-medium disabled:opacity-40", borderCls, hoverBg)}
+          >
+            Add CLI agent
+          </button>
+          {cliMsg ? <div className={cn("text-[11px]", accentText)}>{cliMsg}</div> : null}
+        </form>
+      </section>
 
       {/* Plan & Billing (Open-Core Stripe Licensing) */}
       <section data-testid="billing-section" className="space-y-2">
