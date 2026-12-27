@@ -1,0 +1,13 @@
+{
+  "name": "formadeck-billing",
+  "private": true,
+  "type": "module",
+  "license": "MPL-2.0",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "stripe": "^23.4.0"
+  }
+}

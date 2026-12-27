@@ -121,9 +121,10 @@ html[data-theme="paper"] {
 [data-theme=paper] .deck { --fd-accent:#488059 }
 .deck.from-left { --travel:-100% }
 .deck.from-right { --travel:100% }
-.deck.expanded { animation:slide-in 260ms cubic-bezier(.2,.85,.22,1) both }
-.deck.closing { animation:slide-in 185ms ease-in reverse both; pointer-events:none }
-@keyframes slide-in { from { transform:translateX(var(--travel)); opacity:.2 } to { transform:none; opacity:1 } }
+.deck.from-left,.deck.from-right { animation:none; transition:transform 180ms cubic-bezier(.2,.85,.22,1), opacity 150ms }
+.deck.closing { transition-duration:150ms; transform:translateX(var(--travel)); opacity:0; pointer-events:none }
+@starting-style { .deck.expanded { transform:translateX(var(--travel)); opacity:0 } }
+.edge { z-index:2; font-size:11px; box-shadow:inset 0 0 0 1px #ffffff04 }
 .deck nav [aria-selected=true] { color:var(--fd-accent); background:color-mix(in srgb,var(--fd-accent) 12%,transparent) }
 .deck nav button,.deck header button,.connection { transition:background .15s,color .15s }
 .deck .composer { background:color-mix(in srgb,currentColor 4%,transparent); padding:14px; margin:14px; box-shadow:0 5px 20px #0001 }

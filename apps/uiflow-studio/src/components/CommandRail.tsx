@@ -818,6 +818,15 @@ export function CommandRail({
             />
           </section>
 
+          <section className="space-y-2">
+            <strong>FormaDeck Pro · Sandbox</strong>
+            <p>US$12 / month · Test checkout only. Local chat stays free.</p>
+            <button className="rounded-lg border px-3 py-2" onClick={async () => {
+              const result = await openLocalUrlNative("http://127.0.0.1:4242/");
+              if (!result.ok) flash(result.error ?? "Cannot open checkout.");
+            }}>Open local Stripe test checkout</button>
+            <p className={mutedCls}>Requires the local billing server on port 4242.</p>
+          </section>
           <div className={cn("border-t pt-3", borderCls)}>
             <button
               type="button"

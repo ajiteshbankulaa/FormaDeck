@@ -73,6 +73,10 @@ impl EdgeRailConfig {
         }
     }
 
+    pub fn target_height(&self, expanded: bool) -> f64 {
+        if expanded { self.height } else { 68.0 }
+    }
+
     pub fn target_width(&self, expanded: bool) -> f64 {
         let collapsed = self.collapsed_width();
         if expanded {
@@ -139,7 +143,7 @@ fn position_main_rail(app: &AppHandle, cfg: &EdgeRailConfig, expanded: bool) -> 
         return Ok(());
     };
     let width = cfg.target_width(expanded);
-    let height = cfg.height;
+    let height = cfg.target_height(expanded);
     win.set_size(LogicalSize::new(width, height))
         .map_err(|err| format!("Failed resizing edge rail: {err}"))?;
     if let Some(pos) = edge_position(app, &cfg.side, width, height) {
@@ -159,14 +163,9 @@ pub fn set_rail_expanded(
     app: &AppHandle,
     store: &RailStateStore,
     expanded: bool,
-    peek: bool,
 ) -> Result<(), String> {
     store.set_expanded(expanded);
-    let mut cfg = store.get_config();
-    if expanded && peek {
-        cfg.width = 300.0;
-        cfg.height = 232.0;
-    }
+    let cfg = store.get_config();
     position_main_rail(app, &cfg, expanded)
 }
 
@@ -243,6 +242,8 @@ mod tests {
         assert_eq!(def.trigger, "hover");
         assert_eq!(def.handle_style, "minimal");
         assert_eq!(def.theme, "obsidian");
+        assert_eq!(def.target_height(false), 68.0);
+        assert_eq!(def.target_height(true), 640.0);
         assert_eq!(def.collapsed_width(), 18.0);
         assert_eq!(def.target_width(false), 18.0);
         assert_eq!(def.target_width(true), 438.0);

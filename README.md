@@ -1,5 +1,7 @@
 # FormaDeck
 
+[Desktop quickstart, architecture and billing sandbox](STUDIO.md) · [Product strategy](PRODUCT-STRATEGY.md)
+
 Unified workspace theming (`L1_THEME`), Avatar Model Hub companion overlays, declarative agent workflows (`L2_WORKFLOW` / opt-in `L3_SHIM`), and Ed25519-signed HOOTL governance.
 
 > Internal Rust crates and the Studio app use the `uiflow-*` namespace (`crates/uiflow-*`, `apps/uiflow-studio`). See [CONTRACTS.md](CONTRACTS.md) for schema contracts, core traits, and verification commands.

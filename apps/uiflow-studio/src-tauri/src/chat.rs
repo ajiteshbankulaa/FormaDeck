@@ -11,16 +11,56 @@ use tauri::ipc::Channel;
 
 const AGENTS: [&str; 4] = ["codex", "gemini", "claude", "opencode"];
 
+// The desktop host need not inherit the PATH of a developer shell.
+#[cfg(windows)]
+fn packaged_codex() -> Option<&'static std::path::PathBuf> {
+    use std::os::windows::process::CommandExt;
+    static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = EXE.get() {
+        return Some(path);
+    }
+    let result = Command::new("powershell.exe")
+        .creation_flags(0x08000000)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation",
+        ])
+        .output()
+        .ok()?;
+    let root = std::path::PathBuf::from(String::from_utf8(result.stdout).ok()?.trim());
+    let path = root.join("app/resources/codex.exe");
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    let _ = EXE.set(path);
+    EXE.get()
+}
+
 fn resolve(agent: &str) -> Option<Command> {
     if !AGENTS.contains(&agent) {
         return None;
     }
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()) {
+    #[cfg(windows)]
+    if agent == "codex" {
+        if let Some(path) = packaged_codex() {
+            return Some(Command::new(path));
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    let dirs = std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
+        .collect::<Vec<_>>();
+    // Prefer native binaries over legacy npm shims, even when npm is earlier on PATH.
+    for dir in &dirs {
         let exe = dir.join(format!("{agent}{}", std::env::consts::EXE_SUFFIX));
         if exe.is_file() {
             return Some(Command::new(exe));
         }
-        #[cfg(windows)]
+    }
+    #[cfg(windows)]
+    for dir in dirs {
         {
             let script = dir.join("node_modules").join(match agent {
                 "codex" => "@openai/codex/bin/codex.js",
@@ -39,12 +79,16 @@ fn resolve(agent: &str) -> Option<Command> {
 }
 
 #[tauri::command]
-pub fn installed_agents() -> Vec<String> {
-    AGENTS
-        .iter()
-        .filter(|a| resolve(a).is_some())
-        .map(|s| s.to_string())
-        .collect()
+pub async fn installed_agents() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        AGENTS
+            .iter()
+            .filter(|a| resolve(a).is_some())
+            .map(|s| s.to_string())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 fn parse(v: &Value) -> Option<Value> {

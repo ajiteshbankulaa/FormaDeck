@@ -194,9 +194,8 @@ async fn uiflow_set_rail_expanded(
     app: tauri::AppHandle,
     store: tauri::State<'_, overlays::RailStateStore>,
     expanded: bool,
-    peek: Option<bool>,
 ) -> Result<(), String> {
-    overlays::set_rail_expanded(&app, &store, expanded, peek.unwrap_or(false))
+    overlays::set_rail_expanded(&app, &store, expanded)
 }
 
 #[tauri::command]

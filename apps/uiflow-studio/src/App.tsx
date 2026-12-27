@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
-import { Icon } from "./components/icons";
+
 import { fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
@@ -16,7 +16,7 @@ export function App() {
   const expanded = stage === "expanded";
   const [mounted, setMounted] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const [activeTab, setActiveTab] = useState<RailTabId>("projects");
+  const [activeTab, setActiveTab] = useState<RailTabId>("tasks");
   const [hasAlerts, setHasAlerts] = useState(false);
   const [hasWork, setHasWork] = useState(false);
   const leaveTimer = useRef<number | null>(null);
@@ -63,6 +63,8 @@ export function App() {
     }
   };
 
+  useEffect(() => () => clearLeaveTimer(), []);
+
   const openRail = useCallback((tab?: RailTabId) => {
     clearLeaveTimer();
     if (tab) setActiveTab(tab);
@@ -78,7 +80,7 @@ export function App() {
     leaveTimer.current = window.setTimeout(() => {
       setStage("collapsed");
       void setRailExpanded(false);
-    }, 190);
+    }, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 150);
   }, []);
 
   const handlePrefsChange = (next: RailPreferences) => {
@@ -121,37 +123,11 @@ export function App() {
         "flex shrink-0 flex-col items-center justify-center border transition-colors",
         handleSurface,
         isLeft ? "rounded-r-md border-l-0" : "rounded-l-md border-r-0",
-        config.handleStyle === "strip" ? "h-[168px] w-[34px] gap-3 py-3" : "h-[96px] w-[16px] gap-2",
+        "edge h-[68px] gap-2", config.handleStyle === "strip" ? "w-[36px]" : "w-[18px]",
       )}
     >
-      {config.handleStyle === "strip" ? (
-        <>
-          <Icon
-            name={
-              expanded
-                ? isLeft
-                  ? "chevronLeft"
-                  : "chevronRight"
-                : isLeft
-                  ? "chevronRight"
-                  : "chevronLeft"
-            }
-            className="h-3 w-3 opacity-60"
-          />
-          <Icon name="folder" className="h-3.5 w-3.5 opacity-80" />
-          <Icon name="chat" className="h-3.5 w-3.5 opacity-80" />
-          <span className="relative">
-            <Icon name="terminal" className="h-3.5 w-3.5 opacity-80" />
-            {hasAlerts ? <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-[#f5b955]" /> : null}
-          </span>
-          <Icon name="cloud" className="h-3.5 w-3.5 opacity-75" />
-        </>
-      ) : (
-        <>
-          <span className={cn("h-7 w-[2px] rounded-full opacity-55", isLight ? "bg-[#4e7c59]" : "bg-[#9aa3b2]")} />
-          <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />
-        </>
-      )}
+      <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />
+      <span className="h-6 w-[2px] rounded-full bg-current opacity-50" />
     </button>
   );
 
@@ -161,16 +137,18 @@ export function App() {
         "flex h-screen w-fit items-center bg-transparent",
         isLeft ? "flex-row-reverse" : "ml-auto",
       )}
-      onFocusCapture={e => { if (e.target.matches("textarea,input,select")) { clearLeaveTimer(); setPinned(true); } }}
       onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented) closeRail(); }}
       onMouseEnter={() => {
-        if (stage === "closing") return;
         clearLeaveTimer();
-        if (config.trigger === "hover" && !expanded) openRail();
+        if (stage === "closing") openRail();
+        else if (config.trigger === "hover" && !expanded) {
+          leaveTimer.current = window.setTimeout(() => openRail(), 100);
+        }
       }}
       onMouseLeave={() => {
-        if (config.trigger === "hover" && !pinned && expanded) {
-          leaveTimer.current = window.setTimeout(closeRail, 650);
+        if (stage === "collapsed") clearLeaveTimer();
+        if (!pinned && expanded) {
+          leaveTimer.current = window.setTimeout(closeRail, 220);
         }
       }}
     >

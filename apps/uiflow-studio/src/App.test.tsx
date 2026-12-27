@@ -22,6 +22,20 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(screen.getByTestId("rail-tab-deploy")).toBeInTheDocument();
   });
 
+  it("hides on leave after focusing the composer without losing the draft", async () => {
+    render(<App />);
+    const edge = screen.getByTestId("edge-handle");
+    fireEvent.mouseEnter(edge);
+    const input = await screen.findByLabelText("Message");
+    fireEvent.focus(input);
+    fireEvent.change(input, {target:{value:"keep me"}});
+    fireEvent.mouseLeave(edge);
+    await waitFor(() => expect(screen.getByTestId("command-rail")).not.toBeVisible());
+    fireEvent.mouseEnter(edge);
+    await waitFor(() => expect(input).toBeVisible());
+    expect(input).toHaveValue("keep me");
+  });
+
   it("keeps the draft, tab and chat preferences across collapse", async () => {
     render(<App />);
     const toggle = screen.getByTestId("edge-handle");
