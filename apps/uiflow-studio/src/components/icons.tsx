@@ -105,6 +105,13 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   activity: <path d="M3.5 12h4l2.3-6 4.2 12 2.2-6h4.3" />,
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="M21 15l-4.5-4.5L7 20" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;

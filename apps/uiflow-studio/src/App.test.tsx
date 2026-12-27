@@ -157,4 +157,37 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(screen.getByTestId("escalation-section")).toBeVisible();
     expect(screen.getByLabelText("Webhook URL")).toBeVisible();
   });
+
+  it("updates context, header, model and thinking level when switching to gemini in a new chat", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByText("New chat"));
+    expect(await screen.findByTestId("chat-detail")).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Target agent"), { target: { value: "gemini" } });
+    expect(screen.getByTestId("composer-context")).toHaveTextContent(/Replying to gemini/i);
+    expect(screen.getByTestId("chat-detail")).toHaveTextContent(/gemini/i);
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "gemini-2.5-pro" } });
+    expect(screen.getByLabelText("Model")).toHaveValue("gemini-2.5-pro");
+
+    fireEvent.change(screen.getByLabelText("Thinking level"), { target: { value: "high" } });
+    expect(screen.getByLabelText("Thinking level")).toHaveValue("high");
+  });
+
+  it("shows image attachment chip and enables sending without text", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+    const sendBtn = screen.getByLabelText("Send message");
+    expect(sendBtn).toBeDisabled();
+
+    const file = new File(["fake-png-bytes"], "diagram.png", { type: "image/png" });
+    fireEvent.change(screen.getByTestId("image-file-input"), { target: { files: [file] } });
+
+    expect(await screen.findByTestId("attachment-chip")).toHaveTextContent("diagram.png");
+    expect(sendBtn).not.toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("Remove diagram.png"));
+    await waitFor(() => expect(screen.queryByTestId("attachment-chip")).toBeNull());
+  });
 });

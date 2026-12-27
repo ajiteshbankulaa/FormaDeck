@@ -47,7 +47,11 @@ export function ChatDetailView({
     : activeThread?.cwd
       ? folderName(activeThread.cwd)
       : activeProjectName;
-  const agentLabel = isExternal ? selectedSession!.source : (activeThread?.target ?? chatTarget);
+  const agentLabel = isExternal
+    ? selectedSession!.source
+    : activeThread && activeThread.messages.length === 0
+      ? chatTarget
+      : (activeThread?.target ?? chatTarget);
   const statusText = isExternal
     ? selectedSession!.needsReply
       ? "Needs reply"
@@ -175,6 +179,19 @@ export function ChatDetailView({
                   {m.tokens != null ? ` · ${m.tokens.toLocaleString()} tok` : ""}
                   {m.durationMs != null ? ` · ${(m.durationMs / 1000).toFixed(1)}s` : ""}
                 </div>
+                {m.images && m.images.length > 0 ? (
+                  <div className="mb-1.5 flex flex-wrap gap-1.5">
+                    {m.images.map((img, i) => (
+                      <img
+                        key={`${m.id}-img-${i}`}
+                        src={img.previewUrl}
+                        alt={img.name}
+                        className="h-14 w-14 rounded-md border object-cover"
+                        style={{ borderColor: "var(--line)" }}
+                      />
+                    ))}
+                  </div>
+                ) : null}
                 <pre className="whitespace-pre-wrap">
                   {m.text || (activeThread.state === "running" ? activeThread.detail || "Thinking…" : "")}
                 </pre>

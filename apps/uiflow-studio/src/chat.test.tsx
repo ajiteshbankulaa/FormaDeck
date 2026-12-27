@@ -4,8 +4,10 @@ import { expect, it, vi } from "vitest";
 import { App } from "./App";
 import { streamChat } from "./lib/chat";
 
-vi.mock("./lib/chat", () => ({
+vi.mock("./lib/chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/chat")>()),
   installedAgents: async () => ["codex", "gemini"],
+  saveAttachment: async () => null,
   streamChat: vi.fn(),
 }));
 

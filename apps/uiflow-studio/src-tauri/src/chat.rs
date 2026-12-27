@@ -20,6 +20,167 @@ pub struct Options {
     budget: Option<u32>,
     #[serde(default)]
     plan: bool,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
+}
+
+const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+fn validate_model(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(m) = raw.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") else {
+        return Ok(None);
+    };
+    if m.len() > 80
+        || !m
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'/' | b'-'))
+    {
+        return Err("Invalid model identifier.".into());
+    }
+    Ok(Some(m.to_string()))
+}
+
+fn validate_thinking(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(t) = raw.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") else {
+        return Ok(None);
+    };
+    match t {
+        "low" | "medium" | "high" => Ok(Some(t.to_string())),
+        _ => Err("Invalid thinking level.".into()),
+    }
+}
+
+fn is_allowed_image_ext(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .is_some_and(|ext| IMAGE_EXTS.contains(&ext.as_str()))
+}
+
+fn validate_images(paths: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths.iter().take(6) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = std::path::PathBuf::from(trimmed);
+        if !p.is_file() || !is_allowed_image_ext(&p) {
+            return Err(format!("Attachment not found or unsupported image: {trimmed}"));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
+fn pick_error_line(lines: &[String]) -> Option<String> {
+    let non_empty: Vec<&str> = lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return None;
+    }
+    let is_stack_frame = |s: &str| {
+        s.starts_with("at ")
+            || s.starts_with("file:///")
+            || s.starts_with("Node.js ")
+            || s.starts_with("See: https://")
+    };
+    let is_key_error = |s: &str| {
+        let l = s.to_ascii_lowercase();
+        l.contains("error")
+            || l.contains("invalid")
+            || l.contains("quota")
+            || l.contains("unauthorized")
+            || l.contains("401")
+            || l.contains("403")
+            || l.contains("429")
+            || l.contains("not found")
+    };
+    if let Some(hit) = non_empty
+        .iter()
+        .find(|s| !is_stack_frame(s) && is_key_error(s))
+    {
+        return Some((*hit).to_string());
+    }
+    non_empty
+        .iter()
+        .find(|s| !is_stack_frame(s))
+        .or_else(|| non_empty.first())
+        .map(|s| (*s).to_string())
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    if clean.len() > (MAX_ATTACHMENT_BYTES * 4) / 3 + 4 {
+        return Err("Image attachment exceeds 10 MB limit.".into());
+    }
+    let mut out = Vec::with_capacity((clean.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in clean {
+        let v = val(b).ok_or_else(|| "Invalid base64 image data.".to_string())? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn save_attachment(name: String, data_base64: String) -> Result<String, String> {
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let candidate = std::path::Path::new(&safe_name);
+    if !is_allowed_image_ext(candidate) {
+        return Err("Only PNG, JPG, JPEG, WEBP, and GIF images are supported.".into());
+    }
+    let bytes = decode_base64(&data_base64)?;
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err("Image attachment must be between 1 byte and 10 MB.".into());
+    }
+    let home = crate::bridge::user_home_dir()
+        .ok_or_else(|| "Home directory unavailable.".to_string())?;
+    let dir = home.join(".uiflow").join("attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let path = dir.join(format!("{ts}-{safe_name}"));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 const AGENTS: [&str; 6] = [
@@ -181,9 +342,15 @@ fn run(
     if options.writable && agent != "codex" {
         return Err("Workspace mode requires Codex".into());
     }
-    if prompt.trim().is_empty() || prompt.len() > 64000 {
+    if prompt.trim().is_empty() && options.images.is_empty() {
+        return Err("Enter a prompt or attach an image.".into());
+    }
+    if prompt.len() > 64000 {
         return Err("Enter a prompt under 64 KB.".into());
     }
+    let model = validate_model(options.model.as_deref())?;
+    let thinking = validate_thinking(options.thinking.as_deref())?;
+    let images = validate_images(&options.images)?;
     let mut cmd = resolve(&agent)
         .ok_or_else(|| format!("Install {agent} and sign in from your terminal first."))?;
     if let Some(dir) = cwd {
@@ -205,6 +372,7 @@ fn run(
     }) {
         return Err("Invalid session identifier.".into());
     }
+    let mut effective_prompt = prompt.clone();
     match agent.as_str() {
         "codex" => {
             cmd.args([
@@ -218,12 +386,32 @@ fn run(
                 },
                 "--skip-git-repo-check",
             ]);
+            if let Some(ref m) = model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(ref t) = thinking {
+                cmd.args(["-c", &format!("model_reasoning_effort={t}")]);
+            }
+            for img in &images {
+                cmd.args(["-i", img]);
+            }
             if let Some(s) = id {
                 cmd.args(["resume", s]);
             }
             cmd.arg("-");
         }
         "gemini" => {
+            if let Some(ref m) = model {
+                cmd.args(["-m", m]);
+            }
+            if !images.is_empty() {
+                let refs = images
+                    .iter()
+                    .map(|p| format!("@{p}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                effective_prompt = format!("{refs}\n\n{prompt}");
+            }
             cmd.args([
                 "--output-format",
                 "stream-json",
@@ -235,11 +423,22 @@ fn run(
             }
         }
         "claude" => {
+            if let Some(ref m) = model {
+                cmd.args(["--model", m]);
+            }
             if let Some(dollars) = options.budget {
                 cmd.arg("--max-budget-usd").arg(dollars.to_string());
             }
             if options.plan {
                 cmd.args(["--permission-mode", "plan"]);
+            }
+            if !images.is_empty() {
+                let refs = images
+                    .iter()
+                    .map(|p| format!("Attached image: {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                effective_prompt = format!("{refs}\n\n{prompt}");
             }
             cmd.args([
                 "-p",
@@ -253,18 +452,51 @@ fn run(
             }
         }
         "copilot" => {
+            if let Some(ref m) = model {
+                cmd.args(["--model", m]);
+            }
+            if !images.is_empty() {
+                let refs = images
+                    .iter()
+                    .map(|p| format!("Attached image: {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                effective_prompt = format!("{refs}\n\n{prompt}");
+            }
             cmd.arg("--output-format=json");
             if let Some(s) = id {
                 cmd.arg(format!("--resume={s}"));
             }
         }
         "cursor-agent" => {
+            if let Some(ref m) = model {
+                cmd.args(["--model", m]);
+            }
+            if !images.is_empty() {
+                let refs = images
+                    .iter()
+                    .map(|p| format!("Attached image: {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                effective_prompt = format!("{refs}\n\n{prompt}");
+            }
             cmd.args(["--print", "--output-format", "stream-json"]);
             if let Some(s) = id {
                 cmd.args(["--resume", s]);
             }
         }
         "opencode" => {
+            if let Some(ref m) = model {
+                cmd.args(["--model", m]);
+            }
+            if !images.is_empty() {
+                let refs = images
+                    .iter()
+                    .map(|p| format!("Attached image: {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                effective_prompt = format!("{refs}\n\n{prompt}");
+            }
             cmd.args(["run", "--format", "json"]);
             if let Some(s) = id {
                 cmd.args(["--session", s]);
@@ -284,14 +516,15 @@ fn run(
     group.creation_flags(0x08000000);
     let mut child = group.spawn().map_err(|e| e.to_string())?;
     let mut input = child.inner().stdin.take().unwrap();
-    thread::spawn(move || input.write_all(prompt.as_bytes()));
+    thread::spawn(move || input.write_all(effective_prompt.as_bytes()));
     let stderr = child.inner().stderr.take().unwrap();
     let errors = thread::spawn(move || {
-        BufReader::new(stderr)
+        let lines: Vec<String> = BufReader::new(stderr)
             .lines()
             .map_while(Result::ok)
             .filter(|l| !l.trim().is_empty())
-            .last()
+            .collect();
+        pick_error_line(&lines)
     });
     let stdout = child.inner().stdout.take().unwrap();
     let reader_agent = agent.clone();
@@ -409,5 +642,35 @@ mod tests {
         )
         .is_none());
         assert!(resolve("shell").is_none());
+    }
+
+    #[test]
+    fn extracts_meaningful_error_ignoring_node_stack_frames() {
+        let lines = vec![
+            "Invalid configuration in settings.json".to_string(),
+            "Error: unrecognized key".to_string(),
+            "    at validate (file:///cli.js:10:5)".to_string(),
+            "    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)".to_string(),
+        ];
+        assert_eq!(
+            pick_error_line(&lines).as_deref(),
+            Some("Invalid configuration in settings.json")
+        );
+    }
+
+    #[test]
+    fn validates_model_thinking_and_attachment_extensions() {
+        assert_eq!(validate_model(Some("auto")).unwrap(), None);
+        assert_eq!(
+            validate_model(Some("gemini-2.5-pro")).unwrap().as_deref(),
+            Some("gemini-2.5-pro")
+        );
+        assert!(validate_model(Some("bad model; rm -rf")).is_err());
+
+        assert_eq!(validate_thinking(Some("high")).unwrap().as_deref(), Some("high"));
+        assert!(validate_thinking(Some("extreme")).is_err());
+
+        assert!(is_allowed_image_ext(std::path::Path::new("shot.PNG")));
+        assert!(!is_allowed_image_ext(std::path::Path::new("evil.exe")));
     }
 }

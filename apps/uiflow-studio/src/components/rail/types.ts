@@ -20,6 +20,7 @@ export interface ChatMessage {
   tokens?: number;
   cost?: number;
   durationMs?: number;
+  images?: Array<{ name: string; previewUrl: string }>;
   timestamp: string;
 }
 

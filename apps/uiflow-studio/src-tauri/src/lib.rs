@@ -433,6 +433,7 @@ pub fn run() {
             connections::scan_tools,
             chat::installed_agents,
             chat::stream_chat,
+            chat::save_attachment,
             supervisor::notify_inbox,
             supervisor::stop_managed,
             supervisor::active_runs,

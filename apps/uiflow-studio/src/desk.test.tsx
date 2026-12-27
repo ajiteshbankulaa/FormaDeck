@@ -6,8 +6,11 @@ import { Review } from "./components/Review";
 import { streamChat } from "./lib/chat";
 import { fetchGitFileDiff } from "./lib/daemon";
 
-vi.mock("./lib/chat", () => ({
-  installedAgents: async () => ["codex","claude"], streamChat: vi.fn()
+vi.mock("./lib/chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/chat")>()),
+  installedAgents: async () => ["codex", "claude"],
+  saveAttachment: async () => null,
+  streamChat: vi.fn(),
 }));
 vi.mock("./lib/daemon",async importOriginal => ({
   ...await importOriginal<typeof import("./lib/daemon")>(),

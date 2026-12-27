@@ -6,7 +6,12 @@ import { streamChat } from "./lib/chat";
 import { outcome } from "./lib/control";
 import { ReviewHandoff } from "./components/Handoff";
 
-vi.mock("./lib/chat", () => ({ installedAgents: async () => ["codex", "claude"], streamChat: vi.fn() }));
+vi.mock("./lib/chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/chat")>()),
+  installedAgents: async () => ["codex", "claude"],
+  saveAttachment: async () => null,
+  streamChat: vi.fn(),
+}));
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
 
 it("routes replies to the originating session even with another thread selected", async () => {

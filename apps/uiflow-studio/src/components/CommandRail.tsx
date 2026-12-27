@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { streamChat } from "../lib/chat";
+import {
+  MODEL_OPTIONS,
+  saveAttachment,
+  streamChat,
+  type ChatAttachment,
+  type ThinkingLevel,
+} from "../lib/chat";
 import { defaultPolicy, notify, outcome, stopManaged, type Policy } from "../lib/control";
 import {
   answerSwarmQuestion,
@@ -180,8 +186,15 @@ export function CommandRail({
   );
   const [chatSettings, setChatSettings] = useState(false);
   const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
-  const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") === "true");
+  const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") !== "false");
   const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
+  const [chatModel, setChatModel] = useState<string>(() => localStorage.getItem("fd.model") || "auto");
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
+    const saved = localStorage.getItem("fd.thinking");
+    return saved === "low" || saved === "medium" || saved === "high" ? saved : "auto";
+  });
+  const [attachmentsByKey, setAttachmentsByKey] = useState<Record<string, ChatAttachment[]>>({});
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [notifications, setNotifications] = useState(() => localStorage.getItem("fd.notify") !== "off");
   const [sound, setSound] = useState(() => localStorage.getItem("fd.sound") !== "off");
@@ -733,6 +746,46 @@ export function CommandRail({
     window.requestAnimationFrame(() => composer.current?.focus());
   };
 
+  const selectChatTarget = useCallback(
+    (next: QuickCommandTarget) => {
+      setChatTarget(next);
+      setChatModel("auto");
+      localStorage.setItem("fd.model", "auto");
+      if (view === "chat" && activeThread && activeThread.messages.length === 0) {
+        setThreads((prev) =>
+          prev.map((t) => (t.id === activeThread.id ? { ...t, target: next } : t)),
+        );
+      }
+    },
+    [view, activeThread],
+  );
+
+  const addImageFiles = useCallback(
+    (key: string, files: FileList | File[]) => {
+      const list = Array.from(files).filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+      for (const file of list.slice(0, 4)) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          const idx = dataUrl.indexOf(",");
+          if (idx === -1) return;
+          const att: ChatAttachment = {
+            id: crypto.randomUUID(),
+            name: file.name || "image.png",
+            dataBase64: dataUrl.slice(idx + 1),
+            previewUrl: dataUrl,
+          };
+          setAttachmentsByKey((prev) => ({
+            ...prev,
+            [key]: [...(prev[key] ?? []), att].slice(0, 6),
+          }));
+        };
+        reader.readAsDataURL(file);
+      }
+    },
+    [],
+  );
+
   const dispatchMessage = async (
     rawText: string,
     target: QuickCommandTarget,
@@ -741,9 +794,10 @@ export function CommandRail({
     fresh = false,
     access = defaultPolicy,
     openChat = true,
+    attachments: ChatAttachment[] = [],
   ) => {
     const text = rawText.trim();
-    if (!text) return;
+    if (!text && attachments.length === 0) return;
     const root = cwd ?? activeRepoRoot ?? undefined;
     if (!fresh && source?.state === "running") return;
     const reuse =
@@ -755,7 +809,16 @@ export function CommandRail({
     const effective = thread.policy ?? access;
     const id = thread.id;
     const start = Date.now();
-    const user: ChatMessage = { id: `u-${start}`, role: "user", text, target, timestamp: shortClock() };
+    const user: ChatMessage = {
+      id: `u-${start}`,
+      role: "user",
+      text: text || `[${attachments.length} image(s)]`,
+      target,
+      ...(attachments.length > 0 && {
+        images: attachments.map((a) => ({ name: a.name, previewUrl: a.previewUrl })),
+      }),
+      timestamp: shortClock(),
+    };
     const reply: ChatMessage = { id: `a-${start}`, role: "assistant", text: "", target, timestamp: shortClock() };
     const next: ChatThread = {
       ...thread,
@@ -766,7 +829,7 @@ export function CommandRail({
       detail: "Starting…",
       cwd: root,
       target,
-      title: thread.messages.length ? thread.title : text.slice(0, 56),
+      title: thread.messages.length ? thread.title : (text || attachments[0]?.name || "Image chat").slice(0, 56),
       messages: [...thread.messages, user, reply],
     };
     setThreads((prev) => [next, ...prev.filter((t) => t.id !== id)]);
@@ -799,9 +862,21 @@ export function CommandRail({
         finalState = res.result.ok ? "complete" : "failure";
         update({ text: res.result.stdout || res.result.stderr || "(no output)", ok: res.result.ok });
       } else {
+        const savedImages: string[] = [];
+        for (const att of attachments) {
+          const saved = await saveAttachment(att.name, att.dataBase64);
+          if (saved) savedImages.push(saved);
+        }
+        const streamOpts = {
+          id,
+          ...effective,
+          ...(chatModel !== "auto" && { model: chatModel }),
+          ...(thinkingLevel !== "auto" && { thinking: thinkingLevel }),
+          ...(savedImages.length > 0 && { images: savedImages }),
+        };
         await streamChat(
           target,
-          text,
+          text || "Analyze the attached image(s).",
           root,
           thread.session,
           (event) => {
@@ -817,7 +892,7 @@ export function CommandRail({
               event.status,
             );
           },
-          { id, ...effective },
+          streamOpts,
         );
         finalState = outcome(true, output, Boolean(sessionId));
         update({ ok: true });
@@ -1051,6 +1126,8 @@ export function CommandRail({
         : `thread:${activeThread?.id ?? "default"}`
       : `new:${activeRepoRoot ?? "global"}`;
   const activeDraft = draftsByKey[activeDraftKey] ?? "";
+  const activeAttachments = attachmentsByKey[activeDraftKey] ?? [];
+  const availableModels = MODEL_OPTIONS[chatTarget] ?? [{ value: "auto", label: "Auto" }];
 
   const composerContextLabel =
     view === "chat" && selectedSession
@@ -1058,7 +1135,9 @@ export function CommandRail({
         ? `Resume ${selectedSession.source} via ${selectedSession.resumableCli} · ${selectedSession.projectName}`
         : `Copy reply & focus ${selectedSession.source} · ${selectedSession.projectName}`
       : view === "chat" && activeThread
-        ? `Replying to ${activeThread.target} · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} · ${activeThread.title}`
+        ? activeThread.messages.length === 0 || activeThread.target === chatTarget
+          ? `Replying to ${chatTarget} · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} · ${activeThread.title}`
+          : `New ${chatTarget} chat · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} (switching from ${activeThread.target})`
         : `New ${chatTarget} chat · ${activeProjectName}`;
 
   const runtimeActiveCount =
@@ -1606,16 +1685,27 @@ export function CommandRail({
           {showChatbox ? (
             <form
               className="composer"
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+              }}
+              onDrop={(e) => {
+                if (e.dataTransfer.files?.length) {
+                  e.preventDefault();
+                  addImageFiles(activeDraftKey, e.dataTransfer.files);
+                }
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!activeDraft.trim() || chatSending) return;
+                if ((!activeDraft.trim() && activeAttachments.length === 0) || chatSending) return;
                 const msg = activeDraft;
+                const atts = activeAttachments;
                 if (view === "chat" && selectedSession) {
                   if (selectedSession.resumableCli) {
                     setDraft(activeDraftKey, "");
+                    setAttachmentsByKey((prev) => ({ ...prev, [activeDraftKey]: [] }));
                     const created = makeThreadFromExternal(selectedSession);
                     if (created) {
-                      void dispatchMessage(msg, created.target, created.cwd, created);
+                      void dispatchMessage(msg, created.target, created.cwd, created, false, defaultPolicy, true, atts);
                     }
                   } else {
                     handleCopyFocusExternal(selectedSession, msg.trim());
@@ -1623,10 +1713,12 @@ export function CommandRail({
                   return;
                 }
                 setDraft(activeDraftKey, "");
-                if (view === "folders") {
-                  void dispatchMessage(msg, chatTarget, activeRepoRoot ?? undefined, undefined, true);
+                setAttachmentsByKey((prev) => ({ ...prev, [activeDraftKey]: [] }));
+                if (view !== "chat") {
+                  void dispatchMessage(msg, chatTarget, activeRepoRoot ?? undefined, undefined, true, defaultPolicy, true, atts);
                 } else {
-                  void dispatchMessage(msg, chatTarget);
+                  const cwd = activeThread?.cwd ?? activeRepoRoot ?? undefined;
+                  void dispatchMessage(msg, chatTarget, cwd, activeThread, false, defaultPolicy, true, atts);
                 }
               }}
               onKeyDown={(e) => {
@@ -1651,7 +1743,7 @@ export function CommandRail({
                       type="button"
                       disabled={!installed.includes(agent) || chatSending}
                       onClick={() => {
-                        setChatTarget(agent);
+                        selectChatTarget(agent);
                         setChatSettings(false);
                         flash(`${agent} selected. Send a prompt to verify login.`);
                       }}
@@ -1708,6 +1800,47 @@ export function CommandRail({
                 {composerContextLabel}
               </div>
 
+              {activeAttachments.length > 0 ? (
+                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                  {activeAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      data-testid="attachment-chip"
+                      className={cn("flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]", theme.borderCls, theme.subtleBg)}
+                    >
+                      <img src={att.previewUrl} alt={att.name} className="h-5 w-5 rounded object-cover" />
+                      <span className="max-w-[96px] truncate">{att.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${att.name}`}
+                        onClick={() =>
+                          setAttachmentsByKey((prev) => ({
+                            ...prev,
+                            [activeDraftKey]: (prev[activeDraftKey] ?? []).filter((a) => a.id !== att.id),
+                          }))
+                        }
+                        className={cn("hover:text-[#ff6b7a]", theme.mutedCls)}
+                      >
+                        <Icon name="x" className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <input
+                ref={fileInputRef}
+                data-testid="image-file-input"
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) addImageFiles(activeDraftKey, e.target.files);
+                  e.target.value = "";
+                }}
+              />
+
               <textarea
                 ref={composer}
                 data-testid="rail-chat-input"
@@ -1716,6 +1849,13 @@ export function CommandRail({
                 style={{ fontSize: largeText ? 16 : 14 }}
                 value={activeDraft}
                 onChange={(e) => setDraft(activeDraftKey, e.target.value)}
+                onPaste={(e) => {
+                  const files = e.clipboardData?.files;
+                  if (files?.length) {
+                    const imgs = Array.from(files).filter((f) => f.type.startsWith("image/"));
+                    if (imgs.length > 0) addImageFiles(activeDraftKey, imgs);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (
                     e.key === "Enter" &&
@@ -1733,10 +1873,10 @@ export function CommandRail({
                     ? `Reply to copy & focus ${selectedSession.source}…`
                     : chatTarget === "shell"
                       ? "Run a local shell command…"
-                      : `Message ${view === "chat" && activeThread ? activeThread.target : chatTarget}…`
+                      : `Message ${chatTarget}…`
                 }
               />
-              <div className="tools">
+              <div className="tools flex-wrap">
                 {view === "chat" && activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
                   <strong className="text-amber-400">Write</strong>
                 ) : null}
@@ -1744,7 +1884,7 @@ export function CommandRail({
                   aria-label="Target agent"
                   disabled={chatSending || Boolean(view === "chat" && selectedSession)}
                   value={chatTarget}
-                  onChange={(e) => setChatTarget(e.target.value as QuickCommandTarget)}
+                  onChange={(e) => selectChatTarget(e.target.value as QuickCommandTarget)}
                 >
                   {TARGET_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -1752,6 +1892,49 @@ export function CommandRail({
                     </option>
                   ))}
                 </select>
+                {chatTarget !== "shell" ? (
+                  <>
+                    <select
+                      aria-label="Model"
+                      disabled={chatSending}
+                      value={chatModel}
+                      onChange={(e) => {
+                        setChatModel(e.target.value);
+                        localStorage.setItem("fd.model", e.target.value);
+                      }}
+                    >
+                      {availableModels.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Thinking level"
+                      disabled={chatSending}
+                      value={thinkingLevel}
+                      onChange={(e) => {
+                        const lvl = e.target.value as ThinkingLevel;
+                        setThinkingLevel(lvl);
+                        localStorage.setItem("fd.thinking", lvl);
+                      }}
+                    >
+                      <option value="auto">Think: Auto</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Attach image"
+                  title="Attach image (or paste / drop)"
+                  disabled={chatSending || chatTarget === "shell"}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="image" className="size-4" />
+                </button>
                 <button
                   type="button"
                   aria-label="Chat settings"
@@ -1761,19 +1944,10 @@ export function CommandRail({
                 >
                   <Icon name="settings" className="size-4" />
                 </button>
-                <small>
-                  {chatSending
-                    ? "Running…"
-                    : chatTarget === "shell"
-                      ? "Local command"
-                      : enterSend
-                        ? "Enter"
-                        : "Ctrl / ⌘ + Enter"}
-                </small>
                 <button
                   type="submit"
                   aria-label={chatTarget === "shell" ? "Run command" : "Send message"}
-                  disabled={chatSending || !activeDraft.trim()}
+                  disabled={chatSending || (!activeDraft.trim() && activeAttachments.length === 0)}
                 >
                   <Icon name="send" className="size-4" />
                 </button>
