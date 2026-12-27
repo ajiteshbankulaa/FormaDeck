@@ -6,6 +6,7 @@
 //! (`companion-pet` and `edge-drawer`) that survive minimizing Studio.
 
 mod bridge;
+mod color_remap;
 mod daemon;
 mod electron_cdp;
 mod overlays;
@@ -62,13 +63,42 @@ async fn uiflow_preview_diff(
 async fn uiflow_apply_pack(
     app: tauri::AppHandle,
     skin_store: tauri::State<'_, window_skin::WindowSkinStore>,
+    remap_store: tauri::State<'_, color_remap::ColorRemapStore>,
     pack_id: String,
     custom_pack: Option<bridge::CustomPackInput>,
     enabled_tool_ids: Option<Vec<String>>,
 ) -> Result<ApplyReport, String> {
-    let report = bridge::apply_pack(pack_id, custom_pack, enabled_tool_ids, Some(&skin_store)).await?;
+    let report = bridge::apply_pack(
+        pack_id,
+        custom_pack,
+        enabled_tool_ids,
+        Some(&skin_store),
+        Some(&remap_store),
+    )
+    .await?;
     let _ = app.emit("formadeck:window-skin-state", skin_store.get());
+    let _ = app.emit("formadeck:color-remap-state", remap_store.get());
     Ok(report)
+}
+
+#[tauri::command]
+fn uiflow_get_color_remap_state(
+    remap_store: tauri::State<'_, color_remap::ColorRemapStore>,
+) -> color_remap::ColorRemapState {
+    remap_store.get()
+}
+
+#[tauri::command]
+fn uiflow_update_color_remap_config(
+    app: tauri::AppHandle,
+    remap_store: tauri::State<'_, color_remap::ColorRemapStore>,
+    enabled: bool,
+    strength: f64,
+    target_apps: Vec<String>,
+) -> color_remap::ColorRemapState {
+    let next = remap_store.update_config(enabled, strength, target_apps);
+    let _ = app.emit("formadeck:color-remap-state", &next);
+    next
 }
 
 #[tauri::command]
@@ -297,14 +327,18 @@ pub fn run() {
     let setup_runtime = bridge_runtime.clone();
     let skin_store = window_skin::WindowSkinStore::default();
     let setup_skin_store = skin_store.clone();
+    let remap_store = color_remap::ColorRemapStore::default();
+    let setup_remap_store = remap_store.clone();
     let result = tauri::Builder::default()
         .manage(overlays::OverlayStateStore::default())
         .manage(bridge_runtime)
         .manage(skin_store)
+        .manage(remap_store)
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
             window_skin::init_window_skin_window(app.handle());
             window_skin::spawn_window_skin_tracker(app.handle().clone(), setup_skin_store);
+            color_remap::spawn_color_remap_compositor(setup_remap_store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -340,6 +374,8 @@ pub fn run() {
             uiflow_focus_studio_window,
             uiflow_get_window_skin_state,
             uiflow_update_window_skin_config,
+            uiflow_get_color_remap_state,
+            uiflow_update_color_remap_config,
         ])
         .on_window_event(|window, event| {
             // Minimizing "main" intentionally leaves desktop overlays floating.

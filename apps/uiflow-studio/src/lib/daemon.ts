@@ -729,6 +729,48 @@ export async function updateWindowSkinConfig(config: {
   }
 }
 
+export interface ColorRemapState {
+  enabled: boolean;
+  strength: number;
+  accent: string;
+  bg: string;
+  surface: string;
+  fg: string;
+  muted: string;
+  isLight: boolean;
+  packName: string;
+  targetApps: string[];
+  activeApp: string | null;
+}
+
+export async function getColorRemapState(): Promise<ColorRemapState | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ColorRemapState>("uiflow_get_color_remap_state");
+  } catch {
+    return null;
+  }
+}
+
+export async function updateColorRemapConfig(config: {
+  enabled: boolean;
+  strength: number;
+  targetApps: string[];
+}): Promise<ColorRemapState | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ColorRemapState>("uiflow_update_color_remap_config", {
+      enabled: config.enabled,
+      strength: config.strength,
+      targetApps: config.targetApps,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function setPopoutAlwaysOnTop(pinned: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   try {

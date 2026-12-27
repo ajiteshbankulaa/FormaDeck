@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   getCodexThemeString,
-  getWindowSkinState,
+  getColorRemapState,
   launchThemedApp,
   resetElectronTheme,
-  updateWindowSkinConfig,
-  type WindowSkinState,
+  updateColorRemapConfig,
+  type ColorRemapState,
 } from "../lib/daemon";
 import { cn } from "../lib/format";
 import { AESTHETIC_OPTIONS, NAV_LAYOUT_OPTIONS } from "../lib/packs";
@@ -15,39 +15,39 @@ import { Badge, Button, Eyebrow, IconButton, Toggle } from "./ui";
 
 export function SettingsModal() {
   const { state, dispatch, refreshDaemon, refreshEnvironment, resetToolReal } = useStudio();
-  const [skinCfg, setSkinCfg] = useState<WindowSkinState>({
-    enabled: false,
-    borderEnabled: true,
-    tintOpacity: 0.0,
-    scanlines: false,
+  const [remapCfg, setRemapCfg] = useState<ColorRemapState>({
+    enabled: true,
+    strength: 1.0,
     accent: "#7c8cff",
     bg: "#0b0d11",
     surface: "#141824",
+    fg: "#e6edf3",
+    muted: "#7a828f",
+    isLight: false,
     packName: "Cyberdeck Kuro",
-    targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex", "Antigravity", "OpenCode"],
+    targetApps: ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex"],
     activeApp: null,
   });
 
   useEffect(() => {
     if (!state.settingsOpen) return;
-    void getWindowSkinState().then((res) => {
-      if (res) setSkinCfg(res);
+    void getColorRemapState().then((res) => {
+      if (res) setRemapCfg(res);
     });
   }, [state.settingsOpen]);
 
   if (!state.settingsOpen) return null;
 
-  const SKIN_APP_OPTIONS = ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex", "Antigravity", "OpenCode"];
+  const REMAP_APP_OPTIONS = ["Freebuff", "DeepAI Code", "Docker Desktop", "Codex"];
 
-  const patchSkin = (next: Partial<Pick<WindowSkinState, "enabled" | "borderEnabled" | "tintOpacity" | "targetApps">>) => {
+  const patchRemap = (next: Partial<Pick<ColorRemapState, "enabled" | "strength" | "targetApps">>) => {
     const merged = {
-      enabled: next.enabled ?? skinCfg.enabled,
-      borderEnabled: next.borderEnabled ?? skinCfg.borderEnabled,
-      tintOpacity: next.tintOpacity ?? skinCfg.tintOpacity,
-      targetApps: next.targetApps ?? skinCfg.targetApps,
+      enabled: next.enabled ?? remapCfg.enabled,
+      strength: next.strength ?? remapCfg.strength,
+      targetApps: next.targetApps ?? remapCfg.targetApps,
     };
-    setSkinCfg((prev) => ({ ...prev, ...merged }));
-    void updateWindowSkinConfig(merged);
+    setRemapCfg((prev) => ({ ...prev, ...merged }));
+    void updateColorRemapConfig(merged);
   };
 
   const handleCopyCodexTheme = async () => {
@@ -337,49 +337,48 @@ export function SettingsModal() {
             </section>
           ) : null}
 
-          {/* Optional Window Border Overlay (off by default) */}
+          {/* Real-Time Color-Remap Engine (Locked Apps) */}
           <section className="space-y-2.5">
             <div className="space-y-0.5">
-              <Eyebrow>Optional Window Border Overlay (Off by default)</Eyebrow>
+              <div className="flex items-center justify-between gap-2">
+                <Eyebrow>Real-Time Color-Remap Engine (Locked Apps)</Eyebrow>
+                {remapCfg.activeApp ? (
+                  <Badge tone="ok" mono>
+                    remapping {remapCfg.activeApp}
+                  </Badge>
+                ) : null}
+              </div>
               <p className="text-[10.5px] text-faint">
-                Click-through accent frame for apps without native theme files. Leave off if you only want true native theming.
+                Captures locked desktop apps and remaps every neutral &amp; accent pixel into the active theme&apos;s palette in real time — 100% opaque, click-through, zero binary patching.
               </p>
             </div>
             <div className="panel-inset space-y-3 px-3.5 py-3">
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <Toggle
-                  checked={skinCfg.enabled}
-                  onChange={() => patchSkin({ enabled: !skinCfg.enabled })}
-                  label="Enable Window Skin Overlay"
-                  description="Tracks focused target windows automatically"
-                />
-                <Toggle
-                  checked={skinCfg.borderEnabled}
-                  onChange={() => patchSkin({ borderEnabled: !skinCfg.borderEnabled })}
-                  label="Accent Border & Glow"
-                  description="2px themed frame matching active pack"
-                />
-              </div>
+              <Toggle
+                checked={remapCfg.enabled}
+                onChange={() => patchRemap({ enabled: !remapCfg.enabled })}
+                label="Enable Real-Time Color Remap"
+                description="Automatically re-palettes focused locked apps using a 256-entry luminance LUT + accent hue shifter"
+              />
               <label className="block space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-muted">Canvas Tint</span>
+                  <span className="text-muted">Remap Strength</span>
                   <span className="font-mono text-[10px] text-fg">
-                    {Math.round(skinCfg.tintOpacity * 100)}%
+                    {Math.round(remapCfg.strength * 100)}%
                   </span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={30}
+                  max={100}
                   step={1}
-                  value={Math.round(skinCfg.tintOpacity * 100)}
-                  onChange={(e) => patchSkin({ tintOpacity: Number(e.target.value) / 100 })}
+                  value={Math.round(remapCfg.strength * 100)}
+                  onChange={(e) => patchRemap({ strength: Number(e.target.value) / 100 })}
                   className="h-1.5 w-full cursor-pointer accent-accent"
                 />
               </label>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
-                {SKIN_APP_OPTIONS.map((name) => {
-                  const checked = skinCfg.targetApps.includes(name);
+                {REMAP_APP_OPTIONS.map((name) => {
+                  const checked = remapCfg.targetApps.includes(name);
                   return (
                     <label key={name} className="inline-flex cursor-pointer items-center gap-1.5 text-fg">
                       <input
@@ -387,9 +386,9 @@ export function SettingsModal() {
                         checked={checked}
                         onChange={() => {
                           const next = checked
-                            ? skinCfg.targetApps.filter((x) => x !== name)
-                            : [...skinCfg.targetApps, name];
-                          patchSkin({ targetApps: next });
+                            ? remapCfg.targetApps.filter((x) => x !== name)
+                            : [...remapCfg.targetApps, name];
+                          patchRemap({ targetApps: next });
                         }}
                         className="accent-accent"
                       />

@@ -2202,6 +2202,7 @@ pub async fn apply_pack(
     custom_pack: Option<CustomPackInput>,
     enabled_tool_ids: Option<Vec<String>>,
     skin_store: Option<&crate::window_skin::WindowSkinStore>,
+    remap_store: Option<&crate::color_remap::ColorRemapStore>,
 ) -> Result<ApplyReport, String> {
     let _guard = apply_mutex().lock().await;
     let env = runtime_env()?;
@@ -2229,6 +2230,9 @@ pub async fn apply_pack(
 
     if let (Ok(report), Some(theme)) = (&mut result, active_theme.as_ref()) {
         if let Some(store) = skin_store {
+            store.apply_theme(theme);
+        }
+        if let Some(store) = remap_store {
             store.apply_theme(theme);
         }
         let theme_clone = theme.clone();

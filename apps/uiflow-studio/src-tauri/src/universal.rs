@@ -910,24 +910,23 @@ pub fn apply_universal_targets(
                 summary.files_written.push(ag_cfg.display().to_string());
             }
         }
-        // 14. Sync standalone Antigravity IDE settings.json (%APPDATA%/Antigravity IDE/User/settings.json)
+        // 14. Auto-create & sync standalone Antigravity IDE settings.json (%APPDATA%/Antigravity IDE/User/settings.json)
         if let Some(ag_ide_settings) = antigravity_ide_settings_path(&appdata) {
-            if ag_ide_settings.is_file() {
-                if let Ok(true) = sync_antigravity_ide_settings(&ag_ide_settings, theme) {
-                    summary.files_written.push(ag_ide_settings.display().to_string());
-                }
+            if let Ok(true) = sync_antigravity_ide_settings(&ag_ide_settings, theme) {
+                summary.files_written.push(ag_ide_settings.display().to_string());
             }
         }
     }
 
     // 15. Codex Desktop (`codex-theme-v1` import payload) & Codex CLI (`.tmTheme` + `[tui] theme`)
-    if home.join(".codex").is_dir() && should_apply("codex-cli", filter) {
+    // Auto-creates ~/.codex/themes/ and config.toml if Codex CLI or AppX is installed.
+    if should_apply("codex-cli", filter) && is_codex_installed(&home) {
         let written = apply_codex_theme_files(&home, theme);
         summary.files_written.extend(written);
     }
 
-    // 16. OpenCode Desktop / CLI `tui.json`
-    if home.join(".config").join("opencode").is_dir() && should_apply("opencode", filter) {
+    // 16. OpenCode Desktop / CLI `tui.json` (auto-creates ~/.config/opencode/ when installed)
+    if should_apply("opencode", filter) && is_opencode_installed(&home, &appdata) {
         if let Ok(true) = sync_opencode_tui_json(&home, theme) {
             summary.files_written.push("~/.config/opencode/tui.json".into());
         }
@@ -1191,10 +1190,57 @@ pub fn sync_opencode_tui_json(home: &Path, theme: &ThemeManifest) -> Result<bool
     write_file_if_changed(&tui_path, &pretty)
 }
 
+fn is_codex_installed(home: &Path) -> bool {
+    if home.join(".codex").is_dir() || find_bin(&["codex"]).is_some() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let packages = PathBuf::from(local).join("Packages");
+            if let Ok(entries) = fs::read_dir(packages) {
+                for entry in entries.flatten() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if name.starts_with("OpenAI.Codex_") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_opencode_installed(home: &Path, appdata: &Path) -> bool {
+    if home.join(".config").join("opencode").is_dir()
+        || find_bin(&["opencode"]).is_some()
+        || appdata.join("rune-opencode.stable").is_dir()
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local).join("Programs");
+            if base.join("ai.opencode.desktop").join("opencode-desktop.exe").is_file()
+                || base.join("OpenCode").join("OpenCode.exe").is_file()
+                || base.join("rune-opencode").join("OpenCode.exe").is_file()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn antigravity_ide_settings_path(appdata: &Path) -> Option<PathBuf> {
-    let p = appdata.join("Antigravity IDE").join("User").join("settings.json");
-    if p.is_file() {
-        Some(p)
+    let ide_dir = appdata.join("Antigravity IDE");
+    let local_prog = std::env::var_os("LOCALAPPDATA")
+        .map(|l| PathBuf::from(l).join("Programs").join("Antigravity IDE"));
+    let installed = ide_dir.is_dir() || local_prog.is_some_and(|p| p.is_dir());
+    if installed {
+        Some(ide_dir.join("User").join("settings.json"))
     } else {
         None
     }
@@ -1604,6 +1650,37 @@ mod tests {
         );
         // Idempotent on second call.
         assert!(!sync_codex_global_state_accent(&fake_home, &dark).unwrap());
+        let _ = fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn auto_creates_missing_codex_and_opencode_config_folders() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let fake_home = std::env::temp_dir().join(format!("fd-autocreate-{stamp}"));
+        let dark = sample_theme(false);
+
+        // Neither ~/.codex nor ~/.config/opencode exist yet.
+        assert!(!fake_home.join(".codex").exists());
+        let written = apply_codex_theme_files(&fake_home, &dark);
+        assert!(written.iter().any(|p| p.contains("formadeck.tmTheme")));
+        assert!(fake_home.join(".codex/themes/formadeck.tmTheme").is_file());
+        assert!(fake_home.join(".codex/themes/formadeck-desktop.codex-theme").is_file());
+        assert!(fake_home.join(".codex/config.toml").is_file());
+
+        assert!(!fake_home.join(".config/opencode").exists());
+        assert!(sync_opencode_tui_json(&fake_home, &dark).unwrap());
+        assert!(fake_home.join(".config/opencode/tui.json").is_file());
+
+        let ag_ide_settings = fake_home
+            .join("AppData")
+            .join("Roaming")
+            .join("Antigravity IDE")
+            .join("User")
+            .join("settings.json");
+        assert!(!ag_ide_settings.exists());
+        assert!(sync_antigravity_ide_settings(&ag_ide_settings, &dark).unwrap());
+        assert!(ag_ide_settings.is_file());
+
         let _ = fs::remove_dir_all(&fake_home);
     }
 }
