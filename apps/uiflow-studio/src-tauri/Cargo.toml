@@ -16,3 +16,5 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 uiflow-core = { path = "../../../crates/uiflow-core" }
 uiflow-control = { path = "../../../crates/uiflow-control" }
+command-group = "5"
+tauri-plugin-notification = "2"

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stream local CLI events over a private Tauri channel. Never interpolate prompts into a shell.
+use crate::supervisor::{Lease, Registry};
+use command_group::CommandGroup;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -8,6 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    id: String,
+    timeout: u64,
+    writable: bool,
+}
 
 const AGENTS: [&str; 4] = ["codex", "gemini", "claude", "opencode"];
 
@@ -94,6 +104,7 @@ pub async fn installed_agents() -> Vec<String> {
 fn parse(v: &Value) -> Option<Value> {
     let kind = v["type"].as_str()?;
     let text = match kind {
+        "turn.completed" => return Some(json!({"tokens":v["usage"]["output_tokens"]})),
         "thread.started" => return Some(json!({"session":v["thread_id"]})),
         "init" | "system" if v["session_id"].is_string() => {
             return Some(json!({"session":v["session_id"]}))
@@ -118,12 +129,17 @@ fn parse(v: &Value) -> Option<Value> {
 }
 
 fn run(
+    lease: Lease,
+    options: Options,
     agent: String,
     prompt: String,
     session: Option<String>,
     cwd: Option<String>,
     channel: Channel<Value>,
 ) -> Result<(), String> {
+    if options.writable && agent != "codex" {
+        return Err("Workspace mode requires Codex".into());
+    }
     if prompt.trim().is_empty() || prompt.len() > 64000 {
         return Err("Enter a prompt under 64 KB.".into());
     }
@@ -154,7 +170,11 @@ fn run(
                 "exec",
                 "--json",
                 "--sandbox",
-                "read-only",
+                if options.writable {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                },
                 "--skip-git-repo-check",
             ]);
             if let Some(s) = id {
@@ -193,15 +213,20 @@ fn run(
         }
         _ => return Err("Unknown agent".into()),
     }
-    let mut child = cmd
-        .stdin(Stdio::piped())
+    if lease.stopped() {
+        return Err("Stopped".into());
+    }
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let mut input = child.stdin.take().unwrap();
+        .stderr(Stdio::piped());
+    let mut group = cmd.group();
+    group.kill_on_drop(true);
+    #[cfg(windows)]
+    group.creation_flags(0x08000000);
+    let mut child = group.spawn().map_err(|e| e.to_string())?;
+    let mut input = child.inner().stdin.take().unwrap();
     thread::spawn(move || input.write_all(prompt.as_bytes()));
-    let stderr = child.stderr.take().unwrap();
+    let stderr = child.inner().stderr.take().unwrap();
     let errors = thread::spawn(move || {
         BufReader::new(stderr)
             .lines()
@@ -209,7 +234,7 @@ fn run(
             .filter(|l| !l.trim().is_empty())
             .last()
     });
-    let stdout = child.stdout.take().unwrap();
+    let stdout = child.inner().stdout.take().unwrap();
     let reader = thread::spawn(move || {
         let mut answered = false;
         let mut error = None;
@@ -242,10 +267,16 @@ fn run(
                 .take(500)
                 .collect());
         }
-        if start.elapsed() > Duration::from_secs(180) {
-            let _ = child.kill();
+        if lease.stopped() || start.elapsed() > Duration::from_secs(options.timeout.clamp(30, 1800))
+        {
+            child.kill().map_err(|e| format!("Stop failed: {e}"))?;
             let _ = child.wait();
-            return Err("Agent timed out.".into());
+            return Err(if lease.stopped() {
+                "Stopped by user."
+            } else {
+                "Agent timed out."
+            }
+            .into());
         }
         thread::sleep(Duration::from_millis(40));
     }
@@ -253,15 +284,20 @@ fn run(
 
 #[tauri::command]
 pub async fn stream_chat(
+    state: tauri::State<'_, Registry>,
+    options: Options,
     agent: String,
     prompt: String,
     session: Option<String>,
     cwd: Option<String>,
     channel: Channel<Value>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || run(agent, prompt, session, cwd, channel))
-        .await
-        .map_err(|e| e.to_string())?
+    let lease = state.begin(options.id.clone())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run(lease, options, agent, prompt, session, cwd, channel)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

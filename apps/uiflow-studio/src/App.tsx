@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
 
-import { fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { notify } from "./lib/control";
+import { fetchDaemonSnapshot, fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -17,7 +18,10 @@ export function App() {
   const [mounted, setMounted] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<RailTabId>("tasks");
-  const [hasAlerts, setHasAlerts] = useState(false);
+  const [alerts, setAlerts] = useState(0);
+  const [attention, setAttention] = useState({ waiting: 0, running: 0, failed: 0 });
+  const count = alerts + attention.waiting + attention.failed;
+  const hasAlerts = count > 0;
   const [hasWork, setHasWork] = useState(false);
   const leaveTimer = useRef<number | null>(null);
 
@@ -41,19 +45,25 @@ export function App() {
 
   // Poll tiny status dot state while collapsed.
   useEffect(() => {
+    let disposed = false;
+    let timer: number;
+    const seen = new Set<string>();
     const poll = async () => {
-      const live = await fetchLiveActivity();
-
-      if (!live) return;
-      setHasAlerts(live.pendingEscalations.length > 0);
-      setHasWork(
-        live.terminalTasks.length > 0 ||
-          live.agentSessions.some((s) => s.status === "active"),
-      );
+      const [live, snap] = await Promise.all([fetchLiveActivity(), fetchDaemonSnapshot()]);
+      if (disposed) return;
+      const pending = [...(live?.pendingEscalations ?? []), ...(snap.pending ?? [])];
+      const ids = new Set(pending.map(item => {
+        const row = item as {request?: {request_id?: string}; request_id?: string; id?: string};
+        return row?.request?.request_id ?? row?.request_id ?? row?.id;
+      }).filter((id): id is string => Boolean(id)));
+      if ([...ids].some(id => !seen.has(id))) notify("approval");
+      ids.forEach(id => seen.add(id));
+      setAlerts(ids.size);
+      setHasWork(Boolean(live?.agentSessions.some(s => s.status === "active")));
+      timer = window.setTimeout(poll, 4500);
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
-    return () => window.clearInterval(timer);
+    return () => { disposed = true; window.clearTimeout(timer); };
   }, []);
 
   const clearLeaveTimer = () => {
@@ -98,10 +108,10 @@ export function App() {
       ? "bg-[#0d1220]/80 text-[#e9effa] border-white/15 backdrop-blur-2xl"
       : "bg-[#0c0f15]/95 text-[#e6edf3] border-white/[0.09]";
 
-  const statusDot = hasAlerts
+  const statusDot = attention.failed ? "bg-red-400" : hasAlerts
     ? "bg-[#f5b955] animate-pulse"
-    : hasWork
-      ? "bg-[#4ade80]"
+    : hasWork || attention.running
+      ? "bg-violet-400 animate-pulse"
       : isLight
         ? "bg-[#8d9489]"
         : "bg-[#4b5568]";
@@ -126,7 +136,7 @@ export function App() {
         "edge h-[68px] gap-2", config.handleStyle === "strip" ? "w-[36px]" : "w-[18px]",
       )}
     >
-      <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />
+      {hasAlerts ? <b className={attention.failed ? "text-red-400" : "text-amber-300"}>{count > 9 ? "9+" : count}</b> : <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />}
       <span className="h-6 w-[2px] rounded-full bg-current opacity-50" />
     </button>
   );
@@ -156,6 +166,7 @@ export function App() {
       {mounted ? (
         <CommandRail
           mode="rail"
+          onAttention={setAttention}
           hidden={stage === "collapsed"}
           className={stage + (isLeft ? " from-left" : " from-right")}
           prefs={prefs}

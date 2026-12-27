@@ -6,6 +6,7 @@
 
 mod bridge;
 mod chat;
+mod supervisor;
 mod daemon;
 mod overlays;
 
@@ -222,6 +223,8 @@ pub fn run() {
     let result = tauri::Builder::default()
         .manage(overlays::RailStateStore::default())
         .manage(bridge_runtime)
+        .manage(supervisor::Registry::default())
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             bridge::spawn_embedded_event_bridge(app.handle().clone(), setup_runtime);
             let rail_store = app.state::<overlays::RailStateStore>();
@@ -231,6 +234,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             chat::installed_agents,
             chat::stream_chat,
+            supervisor::notify_inbox,
+            supervisor::stop_managed,
             uiflow_ipc_snapshot,
             uiflow_resolve_escalation,
             uiflow_live_activity,
