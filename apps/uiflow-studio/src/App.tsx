@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
 import { Icon } from "./components/icons";
-import { fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { fetchLiveActivity, isTauriRuntime, type LiveActivitySnapshot, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -12,7 +12,10 @@ import {
 
 export function App() {
   const [prefs, setPrefs] = useState<RailPreferences>(() => loadRailPreferences());
-  const [expanded, setExpanded] = useState(false);
+  const [stage, setStage] = useState<"collapsed" | "peek" | "expanded">("collapsed");
+  const expanded = stage === "expanded";
+  const [mounted, setMounted] = useState(false);
+  const [liveData, setLiveData] = useState<LiveActivitySnapshot | null>(null);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<RailTabId>("projects");
   const [hasAlerts, setHasAlerts] = useState(false);
@@ -41,6 +44,7 @@ export function App() {
   useEffect(() => {
     const poll = async () => {
       const live = await fetchLiveActivity();
+      setLiveData(live);
       if (!live) return;
       setHasAlerts(live.pendingEscalations.length > 0);
       setHasWork(
@@ -63,13 +67,14 @@ export function App() {
   const openRail = useCallback((tab?: RailTabId) => {
     clearLeaveTimer();
     if (tab) setActiveTab(tab);
-    setExpanded(true);
+    setMounted(true);
+    setStage("expanded");
     void setRailExpanded(true);
   }, []);
 
   const closeRail = useCallback(() => {
     clearLeaveTimer();
-    setExpanded(false);
+    setStage("collapsed");
     setPinned(false);
     void setRailExpanded(false);
   }, []);
@@ -103,7 +108,7 @@ export function App() {
       data-testid="edge-handle"
       aria-label={expanded ? "Collapse FormaDeck" : "Open FormaDeck"}
       onClick={() => {
-        if (expanded && pinned) {
+        if (expanded) {
           closeRail();
         } else {
           setPinned(true);
@@ -151,28 +156,40 @@ export function App() {
   return (
     <div
       className={cn(
-        "flex h-screen w-screen items-center bg-transparent",
-        isLeft ? "flex-row-reverse justify-end" : "flex-row justify-end",
+        "flex h-screen w-fit items-center bg-transparent",
+        isLeft ? "flex-row-reverse" : "ml-auto",
       )}
+      onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented) closeRail(); }}
       onMouseEnter={() => {
         clearLeaveTimer();
-        if (config.trigger === "hover" && !expanded) {
-          openRail();
+        if (config.trigger === "hover" && stage === "collapsed") {
+          setStage("peek");
+          void setRailExpanded(true, true);
         }
       }}
       onMouseLeave={() => {
-        if (config.trigger === "hover" && !pinned && expanded) {
-          leaveTimer.current = window.setTimeout(() => {
-            setExpanded(false);
-            void setRailExpanded(false);
-          }, 240);
+        if (config.trigger === "hover" && !pinned && stage !== "collapsed") {
+          leaveTimer.current = window.setTimeout(closeRail, 650);
         }
       }}
     >
       {handleEl}
-      {expanded ? (
+      {stage === "peek" && (
+        <section className="peek deck" aria-label="Workspace preview">
+          <strong><span className="mark" /> FormaDeck</strong>
+          <p>{liveData?.git?.branch || (isTauriRuntime() ? "Workspace activity" : "Browser preview")}</p>
+          <div className="stats">
+            <span><b>{liveData?.agentSessions.filter(a => a.status === "active").length ?? "—"}</b>Active agents</span>
+            <span><b>{liveData?.pendingEscalations.length ?? "—"}</b>Approvals</span>
+            <span><b>{liveData?.git?.changedFiles ?? "—"}</b>Changes</span>
+          </div>
+          <button onClick={() => { setPinned(true); openRail(); }}>Open workspace <span>→</span></button>
+        </section>
+      )}
+      {mounted ? (
         <CommandRail
           mode="rail"
+          hidden={!expanded}
           prefs={prefs}
           onPrefsChange={handlePrefsChange}
           initialTab={activeTab}

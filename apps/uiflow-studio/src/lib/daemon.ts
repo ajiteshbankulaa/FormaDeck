@@ -468,11 +468,11 @@ export async function updateRailConfig(config: EdgeRailConfig): Promise<EdgeRail
   }
 }
 
-export async function setRailExpanded(expanded: boolean): Promise<void> {
+export async function setRailExpanded(expanded: boolean, peek = false): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("uiflow_set_rail_expanded", { expanded });
+    await invoke("uiflow_set_rail_expanded", { expanded, peek });
   } catch {
     // ignore
   }

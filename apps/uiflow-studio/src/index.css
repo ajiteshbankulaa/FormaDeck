@@ -60,3 +60,64 @@ html[data-theme="paper"] {
     transition-duration: 0.01ms !important;
   }
 }
+
+.deck {
+  --line: color-mix(in srgb, currentColor 11%, transparent);
+  --wash: color-mix(in srgb, currentColor 5%, transparent);
+  --muted: #a0a8b9;
+  color: #eef0f6;
+  background: #15171e;
+  font-size: 13px;
+  container-type: inline-size;
+  animation: reveal .18s ease-out;
+}
+.deck[hidden] { display:none }
+[data-theme=paper] .deck { background:#faf8f2; color:#222821; --muted:#596254 }
+[data-theme=glass] .deck { background:#121826e8; backdrop-filter:blur(26px) }
+@keyframes reveal { from { opacity:.35; transform:translateY(5px) } }
+.deck header { padding:10px 14px; border-color:var(--line) }
+.deck header strong,.peek strong { font-size:15px; letter-spacing:-.4px; display:flex; align-items:center; gap:8px }
+.mark {
+  width:19px; height:19px; display:inline-block; background:var(--fd-accent);
+  clip-path:polygon(0 24%,100% 0,100% 24%,26% 42%,26% 54%,80% 41%,80% 65%,26% 78%,26% 94%,0 100%);
+}
+.deck header button,.tools button { padding:7px; border-radius:8px }
+.deck header svg,.deck nav svg { width:16px; height:16px }
+.deck button:focus-visible,.deck select:focus-visible { outline:2px solid var(--fd-accent); outline-offset:-2px }
+.workspace,.tools,.agent,.chat-options label,.peek button { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.workspace { padding:16px 18px 10px }
+.workspace strong { font-size:19px; letter-spacing:-.5px }
+.workspace p,.peek p,.chat-options p,.tools small,.stats,.agent span { color:var(--muted); font-size:12px }
+.deck select { background:var(--wash); border:1px solid var(--line); border-radius:7px; padding:5px 8px; max-width:44%; text-transform:capitalize }
+.deck option { background:Canvas; color:CanvasText }
+.deck nav { margin:4px 14px 12px; border:none; background:var(--wash); border-radius:10px; padding:3px }
+.deck nav button { border-radius:7px; padding:7px 2px; font-size:12px; gap:5px; color:var(--muted) }
+.deck nav [aria-selected=true] { background:var(--line); color:inherit; box-shadow:0 1px 3px #0002 }
+.deck nav .absolute { display:none }
+@container (max-width:375px) { .deck nav svg {display:none} }
+.rail-body section { padding:9px 5px; border-color:var(--line) }
+.rail-body .uppercase,.rail-body h3 { font-size:11px; font-weight:600; letter-spacing:.09em; text-transform:uppercase; color:var(--muted) }
+.rail-body section.px-3 { padding:15px 17px }
+.rail-body li button { min-height:33px }
+.rail-body p { overflow-wrap:anywhere }
+.rail-body.large-chat p,.rail-body.large-chat pre,.rail-body.large-chat .whitespace-pre-wrap { font-size:16px; line-height:1.55 }
+.agent,.attention { width:100%; padding:10px 14px }
+.agent:hover,.tools button:hover { background:var(--wash) }
+.attention { color:var(--fd-accent); text-align:left }
+.composer { position:relative; margin:12px; padding:12px; background:var(--wash); border:1px solid var(--line); border-radius:15px; flex:none }
+.composer:focus-within { border-color:var(--fd-accent) }
+.composer textarea { width:100%; resize:none; outline:none; display:block }
+.tools { margin-top:10px }
+.tools small { margin-left:auto; font-size:11px }
+.tools button[type=submit],.peek button { background:var(--fd-accent); color:#0e1220; font-weight:600 }
+[data-theme=paper] :is(.tools button[type=submit],.peek button) { color:white }
+.tools button:disabled { opacity:.48 }
+.chat-options { position:absolute; bottom:calc(100% + 6px); left:8px; right:8px; background:#222631; border:1px solid var(--line); padding:14px; border-radius:12px; box-shadow:0 8px 30px #0004 }
+[data-theme=paper] .chat-options { background:white }
+.chat-options label { margin:10px 0; cursor:pointer }
+.chat-options input { accent-color:var(--fd-accent); width:16px; height:16px }
+.peek { width:300px; height:232px; padding:20px; border-radius:15px; border:1px solid var(--line) }
+.peek p { margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.stats { display:flex; justify-content:space-between; margin:18px 0 }
+.stats b { display:block; font-size:23px; color:var(--fd-accent) }
+.peek button { width:100%; padding:10px 14px; border-radius:9px }

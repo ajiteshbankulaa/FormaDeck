@@ -7,13 +7,14 @@ describe("FormaDeck Edge Command Rail", () => {
     window.localStorage.clear();
   });
 
-  it("renders collapsed edge handle by default and expands on hover", async () => {
+  it("renders collapsed edge handle by default and previews on hover and expands on click", async () => {
     render(<App />);
     const handle = screen.getByTestId("edge-handle");
     expect(handle).toBeInTheDocument();
     expect(screen.queryByTestId("command-rail")).not.toBeInTheDocument();
 
     fireEvent.mouseEnter(handle);
+    fireEvent.click(screen.getByText("Open workspace"));
     expect(await screen.findByTestId("command-rail")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-projects")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-chats")).toBeInTheDocument();
@@ -21,9 +22,25 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(screen.getByTestId("rail-tab-deploy")).toBeInTheDocument();
   });
 
+  it("keeps the draft, tab and chat preferences across collapse", async () => {
+    render(<App />);
+    const toggle = screen.getByTestId("edge-handle");
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId("rail-tab-chats"));
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByLabelText("Chat settings"));
+    fireEvent.click(screen.getByLabelText("Large chat text"));
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("command-rail")).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(await screen.findByLabelText("Message")).toHaveValue("draft");
+    expect(screen.getByTestId("rail-tab-chats")).toHaveAttribute("aria-selected", "true");
+    expect(localStorage.getItem("fd.largeChat")).toBe("true");
+  });
+
   it("switches across Projects, Chats, Tasks, and Deploy tabs", async () => {
     render(<App />);
-    fireEvent.mouseEnter(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByTestId("edge-handle"));
 
     fireEvent.click(screen.getByTestId("rail-tab-chats"));
     expect(await screen.findByText(/Send a message below/i)).toBeInTheDocument();
@@ -35,12 +52,12 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(await screen.findByText(/No recent GitHub Actions runs found/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("rail-tab-projects"));
-    expect(await screen.findByText(/Working tree clean/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Git status unavailable/i)).toBeInTheDocument();
   });
 
   it("customizes trigger style, screen edge, and visible tabs in inline settings", async () => {
     render(<App />);
-    fireEvent.mouseEnter(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByTestId("edge-handle"));
 
     fireEvent.click(screen.getByLabelText("Rail settings"));
     expect(await screen.findByText("Trigger Style")).toBeInTheDocument();
@@ -60,7 +77,7 @@ describe("FormaDeck Edge Command Rail", () => {
 
   it("sends a message from the persistent bottom chatbox into Chats", async () => {
     render(<App />);
-    fireEvent.mouseEnter(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByTestId("edge-handle"));
 
     const input = screen.getByTestId("rail-chat-input");
     fireEvent.change(input, { target: { value: "git status" } });

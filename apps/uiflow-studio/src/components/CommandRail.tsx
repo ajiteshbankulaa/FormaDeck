@@ -7,6 +7,7 @@ import {
   fetchGitDetails,
   fetchGitFileDiff,
   fetchLiveActivity,
+  isTauriRuntime,
   fetchProjects,
   fetchSessionTranscript,
   focusAppWindow,
@@ -173,6 +174,7 @@ export interface CommandRailProps {
   prefs: RailPreferences;
   onPrefsChange: (next: RailPreferences) => void;
   initialTab?: RailTabId;
+  hidden?: boolean;
   pinned?: boolean;
   onTogglePin?: () => void;
   onClose?: () => void;
@@ -184,6 +186,7 @@ export function CommandRail({
   prefs,
   onPrefsChange,
   initialTab = "projects",
+  hidden = false,
   pinned = false,
   onTogglePin,
   onClose,
@@ -225,6 +228,9 @@ export function CommandRail({
   const [threads, setThreads] = useState<ChatThread[]>(() => loadChatThreads());
   const [activeThreadId, setActiveThreadId] = useState<string>(() => loadChatThreads()[0]?.id ?? "");
   const [chatInput, setChatInput] = useState("");
+  const [chatSettings, setChatSettings] = useState(false);
+  const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
+  const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") === "true");
   const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
   const [chatSending, setChatSending] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -305,20 +311,22 @@ export function CommandRail({
   }, [activeRepoRoot]);
 
   useEffect(() => {
+    if (hidden) return;
     void refreshLive();
     void refreshProjects();
     const timer = window.setInterval(() => void refreshLive(), 4500);
     return () => window.clearInterval(timer);
-  }, [refreshLive, refreshProjects]);
+  }, [hidden, refreshLive, refreshProjects]);
 
   useEffect(() => {
+    if (hidden) return;
     if (activeTab === "projects") {
       void refreshProjects();
       void refreshGit(activeRepoRoot);
     } else if (activeTab === "deploy") {
       void refreshDeployments(activeRepoRoot);
     }
-  }, [activeTab, activeRepoRoot, refreshProjects, refreshGit, refreshDeployments]);
+  }, [hidden, activeTab, activeRepoRoot, refreshProjects, refreshGit, refreshDeployments]);
 
   const isLight = config.theme === "paper";
   const isGlass = config.theme === "glass";
@@ -538,9 +546,10 @@ export function CommandRail({
 
   return (
     <aside
+      hidden={hidden}
       data-testid="command-rail"
       className={cn(
-        "flex h-full flex-col overflow-hidden text-[12px] shadow-2xl select-text",
+        "deck flex h-full flex-col overflow-hidden text-[13px] shadow-2xl select-text",
         shellCls,
         roundedEdge,
         className,
@@ -561,13 +570,7 @@ export function CommandRail({
           className="flex min-w-0 items-center gap-1.5 text-left"
           title={activeRepoRoot ?? "Projects"}
         >
-          <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", questions.length > 0 ? "bg-[#f5b955] animate-pulse" : "bg-[#4ade80]")} />
-          <span className="truncate font-semibold tracking-tight">{activeProjectName}</span>
-          {activeBranch ? (
-            <span className={cn("truncate font-mono text-[10px]", mutedCls)}>
-              {activeBranch}
-            </span>
-          ) : null}
+          <span className="mark" /> <strong>FormaDeck</strong>
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -632,27 +635,27 @@ export function CommandRail({
 
       {/* Toast feedback strip */}
       {toast ? (
-        <div className={cn("shrink-0 border-b px-3 py-1 font-mono text-[10px]", borderCls, subtleBg, accentText)}>
+        <div className={cn("shrink-0 border-b px-3 py-1 font-mono text-[12px]", borderCls, subtleBg, accentText)}>
           {toast}
         </div>
       ) : null}
 
       {/* Main body: either inline Settings or Tabbed Workspace */}
       {settingsOpen ? (
-        <div className="flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-[11px]">
+        <div className="flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-[13px]">
           <div className="flex items-center justify-between">
             <span className="font-semibold tracking-tight">Settings</span>
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
-              className={cn("text-[10.5px] underline-offset-2 hover:underline", mutedCls)}
+              className={cn("text-[12px] underline-offset-2 hover:underline", mutedCls)}
             >
               Back
             </button>
           </div>
 
           <section className="space-y-1.5">
-            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+            <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
               Trigger Style
             </div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -675,7 +678,7 @@ export function CommandRail({
           </section>
 
           <section className="space-y-1.5">
-            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+            <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
               Screen Edge
             </div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -698,7 +701,7 @@ export function CommandRail({
           </section>
 
           <section className="space-y-1.5">
-            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+            <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
               Handle Style
             </div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -720,7 +723,7 @@ export function CommandRail({
           </section>
 
           <section className="space-y-1.5">
-            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+            <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
               Appearance
             </div>
             <div className="grid grid-cols-3 gap-1.5">
@@ -742,7 +745,7 @@ export function CommandRail({
           </section>
 
           <section className="space-y-1.5">
-            <div className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+            <div className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
               Visible Tabs &amp; Modules
             </div>
             <div className={cn("divide-y rounded-md border", borderCls, divideCls)}>
@@ -778,7 +781,7 @@ export function CommandRail({
           </section>
 
           <section className="space-y-1">
-            <div className="flex items-center justify-between text-[10.5px]">
+            <div className="flex items-center justify-between text-[12px]">
               <span className={mutedCls}>Width</span>
               <span className="font-mono">{config.width}px</span>
             </div>
@@ -798,7 +801,7 @@ export function CommandRail({
               type="button"
               onClick={() => void quitAppNative()}
               className={cn(
-                "flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] text-[#ff6b6b] transition-colors",
+                "flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[13px] text-[#ff6b6b] transition-colors",
                 borderCls,
                 hoverBg,
               )}
@@ -810,7 +813,20 @@ export function CommandRail({
         </div>
       ) : (
         <>
-          {/* Minimalist underline tab bar */}
+          <div className="workspace">
+            <div className="min-w-0">
+              <strong className="block truncate">{activeProjectName}</strong>
+              <p className="truncate">{isTauriRuntime() ? activeBranch || "No branch selected" : "Browser preview · Desktop tools offline"}</p>
+            </div>
+            {projects.length > 0 && <select aria-label="Switch project" value={activeRepoRoot ?? ""} onChange={e => {
+              setActiveRepoRoot(e.target.value);
+              setGitDetails(null);
+              setSelectedDiffFile(null);
+            }}>
+              {!projects.some(p => p.path === activeRepoRoot) && <option value={activeRepoRoot ?? ""}>{activeProjectName}</option>}
+              {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
+            </select>}
+          </div>
           <nav
             role="tablist"
             aria-label="Command rail sections"
@@ -833,7 +849,7 @@ export function CommandRail({
                   data-testid={`rail-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    "relative flex flex-1 items-center justify-center gap-1 px-1.5 py-2 text-[11px] font-medium transition-colors",
+                    "relative flex flex-1 items-center justify-center gap-1 px-1.5 py-2 text-[13px] font-medium transition-colors",
                     selected ? "" : mutedCls,
                     hoverBg,
                   )}
@@ -841,7 +857,7 @@ export function CommandRail({
                   <Icon name={tab.icon} className="h-3 w-3" />
                   <span>{tab.label}</span>
                   {badgeCount > 0 ? (
-                    <span className={cn("font-mono text-[9.5px]", tab.id === "tasks" && questions.length > 0 ? "text-[#f5b955]" : mutedCls)}>
+                    <span className={cn("font-mono text-[12px]", tab.id === "tasks" && questions.length > 0 ? "text-[#f5b955]" : mutedCls)}>
                       {badgeCount}
                     </span>
                   ) : null}
@@ -854,13 +870,22 @@ export function CommandRail({
           </nav>
 
           {/* Active tab content */}
-          <div className="flex-1 overflow-y-auto">
+          <div className={cn("rail-body flex-1 overflow-y-auto", largeText && activeTab === "chats" && "large-chat")}>
             {activeTab === "projects" ? (
               <div className={cn("divide-y", divideCls)}>
-                {/* Projects list */}
+                {visibleTabs.tasks && questions.length > 0 && (
+                  <button className="attention" onClick={() => setActiveTab("tasks")}>Review pending approvals ({questions.length}) →</button>
+                )}
+                {visibleTabs.chats && activity?.agentSessions.some(a => a.status === "active") && <section>
+                  <h3 className="px-3 py-2">Active agents</h3>
+                  {activity.agentSessions.filter(a => a.status === "active").slice(0,3).map(a =>
+                    <button key={a.source + a.sessionId} className="agent" onClick={() => { setActiveTab("chats"); void handleOpenSession(a); }}>
+                      <b>{a.source}</b><span className="truncate">{a.summary}</span>{formatAge(a.updatedSecsAgo)}
+                    </button>)}
+                </section>}
                 <section>
                   <div className="flex items-center justify-between px-3 py-1.5">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Projects
                     </span>
                     <button
@@ -876,7 +901,7 @@ export function CommandRail({
                     </button>
                   </div>
                   {projects.length === 0 ? (
-                    <p className={cn("px-3 pb-2.5 text-[11px]", mutedCls)}>
+                    <p className={cn("px-3 pb-2.5 text-[13px]", mutedCls)}>
                       No local git repositories discovered yet.
                     </p>
                   ) : (
@@ -904,12 +929,12 @@ export function CommandRail({
                                   <span className="truncate font-medium">{p.name}</span>
                                 </div>
                                 {p.lastCommit ? (
-                                  <div className={cn("truncate pl-3 text-[10px]", mutedCls)}>
+                                  <div className={cn("truncate pl-3 text-[12px]", mutedCls)}>
                                     {p.lastCommit}
                                   </div>
                                 ) : null}
                               </div>
-                              <div className="flex shrink-0 items-center gap-2 font-mono text-[10px]">
+                              <div className="flex shrink-0 items-center gap-2 font-mono text-[12px]">
                                 <span className={mutedCls}>{p.branch}</span>
                                 {p.changedFiles > 0 ? (
                                   <span className="text-[#f5b955]">{p.changedFiles}</span>
@@ -926,13 +951,13 @@ export function CommandRail({
                 {/* Worktrees */}
                 <section className="px-3 py-2">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Worktrees ({gitDetails?.worktrees.length ?? 0})
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowWtForm((v) => !v)}
-                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                      className={cn("flex items-center gap-0.5 text-[12px]", accentText)}
                     >
                       <Icon name="plus" className="h-3 w-3" />
                       <span>New</span>
@@ -944,12 +969,12 @@ export function CommandRail({
                         value={newWtBranch}
                         onChange={(e) => setNewWtBranch(e.target.value)}
                         placeholder="feat/my-branch"
-                        className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[10.5px] focus:outline-none", borderCls)}
+                        className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[12px] focus:outline-none", borderCls)}
                       />
                       <button
                         type="submit"
                         disabled={busyKey === "wt-new"}
-                        className={cn("rounded px-2 py-1 text-[10.5px] font-medium text-[#0b0d11]", accentLine)}
+                        className={cn("rounded px-2 py-1 text-[12px] font-medium text-[#0b0d11]", accentLine)}
                       >
                         Add
                       </button>
@@ -957,15 +982,15 @@ export function CommandRail({
                   ) : null}
                   <div className="space-y-1">
                     {(gitDetails?.worktrees ?? []).map((wt) => (
-                      <div key={wt.path} className="flex items-center justify-between gap-2 text-[11px]">
+                      <div key={wt.path} className="flex items-center justify-between gap-2 text-[13px]">
                         <button
                           type="button"
                           onClick={() => setActiveRepoRoot(wt.path)}
                           className="flex min-w-0 items-center gap-1.5 truncate text-left hover:underline"
                         >
                           <Icon name="branch" className={cn("h-3 w-3 shrink-0", wt.isMain ? accentText : mutedCls)} />
-                          <span className="truncate font-mono text-[10.5px]">{wt.branch}</span>
-                          <span className={cn("font-mono text-[9.5px]", mutedCls)}>{wt.head}</span>
+                          <span className="truncate font-mono text-[12px]">{wt.branch}</span>
+                          <span className={cn("font-mono text-[12px]", mutedCls)}>{wt.head}</span>
                         </button>
                         {!wt.isMain ? (
                           <button
@@ -991,12 +1016,12 @@ export function CommandRail({
                 {/* Changed files & inline diff + commit */}
                 <section className="px-3 py-2">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Changes ({gitDetails?.files.length ?? 0})
                     </span>
                   </div>
                   {(gitDetails?.files.length ?? 0) === 0 ? (
-                    <p className={cn("text-[11px]", mutedCls)}>Working tree clean.</p>
+                    <p className={cn("text-[13px]", mutedCls)}>{gitDetails ? "Working tree clean." : "Git status unavailable."}</p>
                   ) : (
                     <>
                       <ul className={cn("divide-y", divideCls)}>
@@ -1009,17 +1034,17 @@ export function CommandRail({
                                 onClick={() => void handleViewDiff(file.path)}
                                 className="flex w-full items-center justify-between gap-2 text-left"
                               >
-                                <span className="min-w-0 truncate font-mono text-[10.5px]">
+                                <span className="min-w-0 truncate font-mono text-[12px]">
                                   {file.path}
                                 </span>
-                                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+                                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[12px]">
                                   {file.added > 0 ? <span className="text-[#4ade80]">+{file.added}</span> : null}
                                   {file.removed > 0 ? <span className="text-[#ff6b6b]">-{file.removed}</span> : null}
                                   <span className={mutedCls}>{file.status}</span>
                                 </span>
                               </button>
                               {open ? (
-                                <pre className={cn("mt-1.5 max-h-40 overflow-auto rounded border p-2 font-mono text-[9.5px] leading-relaxed", borderCls, subtleBg)}>
+                                <pre className={cn("mt-1.5 max-h-40 overflow-auto rounded border p-2 font-mono text-[12px] leading-relaxed", borderCls, subtleBg)}>
                                   {diffLoading ? "Loading diff…" : fileDiffText}
                                 </pre>
                               ) : null}
@@ -1032,14 +1057,14 @@ export function CommandRail({
                           value={commitMsg}
                           onChange={(e) => setCommitMsg(e.target.value)}
                           placeholder="Commit message…"
-                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 text-[11px] focus:outline-none", borderCls)}
+                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 text-[13px] focus:outline-none", borderCls)}
                         />
                         <button
                           type="submit"
                           disabled={busyKey === "commit" || !commitMsg.trim()}
-                          className={cn("rounded border px-2 py-1 text-[10.5px] font-medium disabled:opacity-40", borderCls, hoverBg)}
+                          className={cn("rounded border px-2 py-1 text-[12px] font-medium disabled:opacity-40", borderCls, hoverBg)}
                         >
-                          Commit
+                          Commit all
                         </button>
                       </form>
                     </>
@@ -1053,13 +1078,13 @@ export function CommandRail({
                 {/* Chats list (local threads + live agent sessions) */}
                 <div className="max-h-[42%] shrink-0 overflow-y-auto">
                   <div className="flex items-center justify-between px-3 py-1.5">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Chats
                     </span>
                     <button
                       type="button"
                       onClick={handleNewThread}
-                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                      className={cn("flex items-center gap-0.5 text-[12px]", accentText)}
                     >
                       <Icon name="plus" className="h-3 w-3" />
                       <span>New</span>
@@ -1083,7 +1108,7 @@ export function CommandRail({
                             )}
                           >
                             <span className="truncate font-medium">{th.title}</span>
-                            <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                            <span className={cn("shrink-0 font-mono text-[12px]", mutedCls)}>
                               {th.target} · {th.messages.length}
                             </span>
                           </button>
@@ -1107,11 +1132,11 @@ export function CommandRail({
                               <div className="flex items-center gap-1.5">
                                 <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", s.status === "active" ? "bg-[#4ade80]" : "bg-[#64748b]")} />
                                 <span className="truncate font-medium">{s.source}</span>
-                                <span className={cn("font-mono text-[9.5px]", mutedCls)}>{s.sessionId}</span>
+                                <span className={cn("font-mono text-[12px]", mutedCls)}>{s.sessionId}</span>
                               </div>
-                              <div className={cn("truncate pl-3 text-[10px]", mutedCls)}>{s.summary}</div>
+                              <div className={cn("truncate pl-3 text-[12px]", mutedCls)}>{s.summary}</div>
                             </div>
-                            <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                            <span className={cn("shrink-0 font-mono text-[12px]", mutedCls)}>
                               {formatAge(s.updatedSecsAgo)}
                             </span>
                           </button>
@@ -1125,28 +1150,28 @@ export function CommandRail({
                 <div className="flex-1 overflow-y-auto px-3 py-2">
                   {selectedSession ? (
                     <div className="space-y-2">
-                      <div className={cn("flex items-center justify-between border-b pb-1.5 text-[10.5px]", borderCls)}>
+                      <div className={cn("flex items-center justify-between border-b pb-1.5 text-[12px]", borderCls)}>
                         <div className="min-w-0">
                           <span className="font-semibold">{selectedSession.source}</span>
-                          <span className={cn("ml-1.5 font-mono text-[9.5px]", mutedCls)}>
+                          <span className={cn("ml-1.5 font-mono text-[12px]", mutedCls)}>
                             {selectedSession.workspace} · {selectedSession.status}
                           </span>
                         </div>
                         <button
                           type="button"
                           onClick={() => void focusAppWindow(selectedSession.source)}
-                          className={cn("shrink-0 text-[10px] hover:underline", accentText)}
+                          className={cn("shrink-0 text-[12px] hover:underline", accentText)}
                         >
                           Focus
                         </button>
                       </div>
                       {transcriptLoading ? (
-                        <p className={cn("text-[11px]", mutedCls)}>Loading transcript…</p>
+                        <p className={cn("text-[13px]", mutedCls)}>Loading transcript…</p>
                       ) : (
                         <div className="space-y-1.5">
                           {transcript.map((entry, idx) => (
-                            <div key={idx} className="text-[10.5px]">
-                              <div className={cn("flex items-center justify-between font-mono text-[9.5px]", mutedCls)}>
+                            <div key={idx} className="text-[12px]">
+                              <div className={cn("flex items-center justify-between font-mono text-[12px]", mutedCls)}>
                                 <span>{entry.role}</span>
                                 <span>{entry.time}</span>
                               </div>
@@ -1159,13 +1184,13 @@ export function CommandRail({
                   ) : (
                     <div className="space-y-2">
                       {(activeThread?.messages.length ?? 0) === 0 ? (
-                        <p className={cn("text-[11px]", mutedCls)}>
+                        <p className={cn("text-[13px]", mutedCls)}>
                           Send a message below to run a command or prompt {chatTarget} in {activeProjectName}.
                         </p>
                       ) : (
                         activeThread?.messages.map((m) => (
                           <div key={m.id} className="space-y-0.5">
-                            <div className={cn("flex items-center justify-between font-mono text-[9.5px]", mutedCls)}>
+                            <div className={cn("flex items-center justify-between font-mono text-[12px]", mutedCls)}>
                               <span>
                                 {m.role === "user" ? `you → ${m.target}` : m.target}
                                 {m.durationMs !== undefined ? ` · ${m.durationMs}ms` : ""}
@@ -1174,7 +1199,7 @@ export function CommandRail({
                             </div>
                             <pre
                               className={cn(
-                                "whitespace-pre-wrap break-words rounded border px-2 py-1.5 font-mono text-[10.5px] leading-relaxed",
+                                "whitespace-pre-wrap break-words rounded border px-2 py-1.5 font-mono text-[12px] leading-relaxed",
                                 borderCls,
                                 m.role === "user" ? subtleBg : "bg-transparent",
                                 m.ok === false && "text-[#ff8f8f]",
@@ -1186,7 +1211,7 @@ export function CommandRail({
                         ))
                       )}
                       {chatSending ? (
-                        <p className={cn("font-mono text-[10px]", accentText)}>Running {chatTarget}…</p>
+                        <p className={cn("font-mono text-[12px]", accentText)}>Running {chatTarget}…</p>
                       ) : null}
                       <div ref={chatEndRef} />
                     </div>
@@ -1200,13 +1225,13 @@ export function CommandRail({
                 {/* Pending approvals */}
                 <section className="px-3 py-2">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Needs You ({questions.length})
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowSpawn((v) => !v)}
-                      className={cn("flex items-center gap-0.5 text-[10.5px]", accentText)}
+                      className={cn("flex items-center gap-0.5 text-[12px]", accentText)}
                     >
                       <Icon name="plus" className="h-3 w-3" />
                       <span>New Task</span>
@@ -1218,7 +1243,7 @@ export function CommandRail({
                         <select
                           value={spawnTarget}
                           onChange={(e) => setSpawnTarget(e.target.value as QuickCommandTarget)}
-                          className={cn("rounded border bg-transparent px-1.5 py-1 text-[10.5px]", borderCls)}
+                          className={cn("rounded border bg-transparent px-1.5 py-1 text-[12px]", borderCls)}
                         >
                           {TARGET_OPTIONS.map((opt) => (
                             <option key={opt} value={opt} className="bg-[#12151c] text-white">
@@ -1230,47 +1255,47 @@ export function CommandRail({
                           value={spawnBranch}
                           onChange={(e) => setSpawnBranch(e.target.value)}
                           placeholder="Optional new branch"
-                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[10.5px]", borderCls)}
+                          className={cn("min-w-0 flex-1 rounded border bg-transparent px-2 py-1 font-mono text-[12px]", borderCls)}
                         />
                       </div>
                       <input
                         value={spawnPrompt}
                         onChange={(e) => setSpawnPrompt(e.target.value)}
                         placeholder="Task prompt or command…"
-                        className={cn("w-full rounded border bg-transparent px-2 py-1 text-[11px]", borderCls)}
+                        className={cn("w-full rounded border bg-transparent px-2 py-1 text-[13px]", borderCls)}
                       />
                       <button
                         type="submit"
                         disabled={busyKey === "spawn" || !spawnPrompt.trim()}
-                        className={cn("w-full rounded py-1 text-[10.5px] font-medium text-[#0b0d11] disabled:opacity-40", accentLine)}
+                        className={cn("w-full rounded py-1 text-[12px] font-medium text-[#0b0d11] disabled:opacity-40", accentLine)}
                       >
                         Run Task
                       </button>
                     </form>
                   ) : null}
                   {questions.length === 0 ? (
-                    <p className={cn("text-[11px]", mutedCls)}>No pending approvals.</p>
+                    <p className={cn("text-[13px]", mutedCls)}>No pending approvals.</p>
                   ) : (
                     <div className="space-y-2">
                       {questions.map((q) => (
                         <div key={q.id} className={cn("space-y-1.5 rounded border p-2", borderCls, subtleBg)}>
-                          <div className="flex items-center justify-between text-[10.5px]">
+                          <div className="flex items-center justify-between text-[12px]">
                             <span className="font-semibold text-[#f5b955]">{q.agent}</span>
-                            <span className={cn("font-mono text-[9.5px]", mutedCls)}>{q.detail}</span>
+                            <span className={cn("font-mono text-[12px]", mutedCls)}>{q.detail}</span>
                           </div>
-                          <p className="text-[11px] leading-snug">{q.question}</p>
+                          <p className="text-[13px] leading-snug">{q.question}</p>
                           <input
                             value={replyNotes[q.id] ?? ""}
                             onChange={(e) => setReplyNotes((prev) => ({ ...prev, [q.id]: e.target.value }))}
                             placeholder="Optional note…"
-                            className={cn("w-full rounded border bg-transparent px-2 py-1 text-[10.5px]", borderCls)}
+                            className={cn("w-full rounded border bg-transparent px-2 py-1 text-[12px]", borderCls)}
                           />
                           <div className="flex gap-1.5">
                             <button
                               type="button"
                               disabled={busyKey === q.id}
                               onClick={() => void handleResolve(q.id, true)}
-                              className="flex-1 rounded bg-[#4ade80]/20 py-1 text-[10.5px] font-medium text-[#4ade80] hover:bg-[#4ade80]/30"
+                              className="flex-1 rounded bg-[#4ade80]/20 py-1 text-[12px] font-medium text-[#4ade80] hover:bg-[#4ade80]/30"
                             >
                               Approve
                             </button>
@@ -1278,7 +1303,7 @@ export function CommandRail({
                               type="button"
                               disabled={busyKey === q.id}
                               onClick={() => void handleResolve(q.id, false)}
-                              className="flex-1 rounded bg-[#ff6b6b]/20 py-1 text-[10.5px] font-medium text-[#ff6b6b] hover:bg-[#ff6b6b]/30"
+                              className="flex-1 rounded bg-[#ff6b6b]/20 py-1 text-[12px] font-medium text-[#ff6b6b] hover:bg-[#ff6b6b]/30"
                             >
                               Deny
                             </button>
@@ -1291,11 +1316,11 @@ export function CommandRail({
 
                 {/* Active terminal tasks */}
                 <section className="px-3 py-2">
-                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                  <div className={cn("mb-1.5 text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                     Running ({activity?.terminalTasks.length ?? 0})
                   </div>
                   {(activity?.terminalTasks.length ?? 0) === 0 ? (
-                    <p className={cn("text-[11px]", mutedCls)}>No active terminal builds.</p>
+                    <p className={cn("text-[13px]", mutedCls)}>No active terminal builds.</p>
                   ) : (
                     <ul className={cn("divide-y", divideCls)}>
                       {(activity?.terminalTasks ?? []).map((task) => (
@@ -1303,12 +1328,12 @@ export function CommandRail({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#4ade80]" />
-                              <span className="font-mono text-[10.5px] font-medium">{task.name}</span>
-                              <span className={cn("font-mono text-[9.5px]", mutedCls)}>
+                              <span className="font-mono text-[12px] font-medium">{task.name}</span>
+                              <span className={cn("font-mono text-[12px]", mutedCls)}>
                                 {formatAge(task.elapsedSecs)}
                               </span>
                             </div>
-                            <div className={cn("truncate pl-3 font-mono text-[9.5px]", mutedCls)}>
+                            <div className={cn("truncate pl-3 font-mono text-[12px]", mutedCls)}>
                               {task.commandLine}
                             </div>
                           </div>
@@ -1339,7 +1364,7 @@ export function CommandRail({
                 {/* Cloud & CI */}
                 <section className="px-3 py-2">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className={cn("text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                    <span className={cn("text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                       Cloud &amp; CI
                     </span>
                     <button
@@ -1354,15 +1379,15 @@ export function CommandRail({
                   {(deployments?.targets.length ?? 0) > 0 ? (
                     <div className="mb-2 space-y-1">
                       {deployments?.targets.map((t) => (
-                        <div key={`${t.provider}-${t.configFile}`} className="flex items-center justify-between text-[11px]">
+                        <div key={`${t.provider}-${t.configFile}`} className="flex items-center justify-between text-[13px]">
                           <span className="font-medium">{t.provider}</span>
-                          <span className={cn("font-mono text-[10px]", mutedCls)}>{t.configFile}</span>
+                          <span className={cn("font-mono text-[12px]", mutedCls)}>{t.configFile}</span>
                         </div>
                       ))}
                     </div>
                   ) : null}
                   {(deployments?.ciRuns.length ?? 0) === 0 ? (
-                    <p className={cn("text-[11px]", mutedCls)}>
+                    <p className={cn("text-[13px]", mutedCls)}>
                       No recent GitHub Actions runs found.
                     </p>
                   ) : (
@@ -1385,7 +1410,7 @@ export function CommandRail({
                                 <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
                                 <span className="truncate font-medium">{run.title}</span>
                               </div>
-                              <span className={cn("shrink-0 font-mono text-[9.5px]", mutedCls)}>
+                              <span className={cn("shrink-0 font-mono text-[12px]", mutedCls)}>
                                 {run.branch}
                               </span>
                             </button>
@@ -1398,11 +1423,11 @@ export function CommandRail({
 
                 {/* Localhost ports */}
                 <section className="px-3 py-2">
-                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                  <div className={cn("mb-1.5 text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                     Local Servers ({deployments?.localPorts.length ?? activity?.listeningPorts.length ?? 0})
                   </div>
                   {((deployments?.localPorts ?? activity?.listeningPorts ?? []).length === 0) ? (
-                    <p className={cn("text-[11px]", mutedCls)}>No listening dev ports.</p>
+                    <p className={cn("text-[13px]", mutedCls)}>No listening dev ports.</p>
                   ) : (
                     <ul className={cn("divide-y", divideCls)}>
                       {(deployments?.localPorts ?? activity?.listeningPorts ?? []).map((port) => (
@@ -1412,8 +1437,8 @@ export function CommandRail({
                             onClick={() => void openLocalUrlNative(port.url)}
                             className="flex min-w-0 items-center gap-1.5 text-left hover:underline"
                           >
-                            <span className="font-mono text-[10.5px] font-semibold">{port.port}</span>
-                            <span className={cn("truncate text-[10.5px]", mutedCls)}>{port.processName}</span>
+                            <span className="font-mono text-[12px] font-semibold">{port.port}</span>
+                            <span className={cn("truncate text-[12px]", mutedCls)}>{port.processName}</span>
                           </button>
                           <button
                             type="button"
@@ -1437,18 +1462,18 @@ export function CommandRail({
 
                 {/* Docker containers */}
                 <section className="px-3 py-2">
-                  <div className={cn("mb-1.5 text-[10px] font-medium uppercase tracking-wider", mutedCls)}>
+                  <div className={cn("mb-1.5 text-[12px] font-medium uppercase tracking-wider", mutedCls)}>
                     Docker ({deployments?.dockerContainers.length ?? activity?.dockerContainers.length ?? 0})
                   </div>
                   {((deployments?.dockerContainers ?? activity?.dockerContainers ?? []).length === 0) ? (
-                    <p className={cn("text-[11px]", mutedCls)}>Docker engine idle.</p>
+                    <p className={cn("text-[13px]", mutedCls)}>Docker engine idle.</p>
                   ) : (
                     <ul className={cn("divide-y", divideCls)}>
                       {(deployments?.dockerContainers ?? activity?.dockerContainers ?? []).map((c) => (
                         <li key={c.name} className="flex items-center justify-between gap-2 py-1">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", c.running ? "bg-[#4ade80]" : "bg-[#64748b]")} />
-                            <span className="truncate font-mono text-[10.5px]">{c.name}</span>
+                            <span className="truncate font-mono text-[12px]">{c.name}</span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             <button
@@ -1489,39 +1514,48 @@ export function CommandRail({
             ) : null}
           </div>
 
-          {/* Persistent minimalist bottom chatbox */}
           {showChatbox ? (
-            <form
-              onSubmit={(e) => void handleChatSubmit(e)}
-              className={cn("flex shrink-0 items-center gap-1.5 border-t px-2.5 py-2", borderCls)}
-            >
-              <select
-                aria-label="Target agent"
-                value={chatTarget}
-                onChange={(e) => setChatTarget(e.target.value as QuickCommandTarget)}
-                className={cn("rounded border bg-transparent px-1 py-1 font-mono text-[10px] focus:outline-none", borderCls, mutedCls)}
-              >
-                {TARGET_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt} className="bg-[#12151c] text-white">
-                    {opt}
-                  </option>
-                ))}
-              </select>
-              <input
-                data-testid="rail-chat-input"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={`Ask ${chatTarget} or run in ${activeProjectName}…`}
-                className={cn("min-w-0 flex-1 bg-transparent px-1.5 py-1 text-[11px] focus:outline-none")}
-              />
-              <button
-                type="submit"
-                aria-label="Send message"
-                disabled={chatSending || !chatInput.trim()}
-                className={cn("rounded p-1 transition-colors disabled:opacity-35", hoverBg, accentText)}
-              >
-                <Icon name="send" className="h-3.5 w-3.5" />
-              </button>
+            <form className="composer" onSubmit={handleChatSubmit}
+              onKeyDown={e => {
+                if (e.key === "Escape" && chatSettings) {
+                  e.preventDefault();
+                  setChatSettings(false);
+                }
+              }}>
+              {chatSettings && <section className="chat-options" aria-label="Chat preferences">
+                <strong>Chat settings</strong>
+                <label>Large chat text<input type="checkbox" checked={largeText} onChange={e => {
+                  setLargeText(e.target.checked);
+                  localStorage.setItem("fd.largeChat", String(e.target.checked));
+                }} /></label>
+                <label>Enter to send prompts<input type="checkbox" checked={enterSend} onChange={e => {
+                  setEnterSend(e.target.checked);
+                  localStorage.setItem("fd.enterSend", String(e.target.checked));
+                }} /></label>
+                <p>{chatTarget === "shell" ? "Shell runs local commands. Use the arrow to execute." : "Install and sign in to the selected CLI locally. Each prompt starts a separate run."}</p>
+              </section>}
+              <textarea data-testid="rail-chat-input" aria-label="Message" rows={2}
+                style={{fontSize: largeText ? 16 : 14}}
+                value={chatInput} onChange={e => setChatInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.shiftKey && chatTarget !== "shell" && (enterSend || e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder={chatTarget === "shell" ? "Run a local shell command…" : "Ask " + chatTarget + " about your project…"} />
+              <div className="tools">
+                <select aria-label="Target agent" value={chatTarget} onChange={e => setChatTarget(e.target.value as QuickCommandTarget)}>
+                  {TARGET_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                </select>
+                <button type="button" aria-label="Chat settings" title="Chat settings" aria-expanded={chatSettings} onClick={() => setChatSettings(v => !v)}>
+                  <Icon name="settings" className="size-4" />
+                </button>
+                <small>{chatSending ? "Running…" : chatTarget === "shell" ? "Local command" : enterSend ? "Enter" : "Ctrl / ⌘ + Enter"}</small>
+                <button type="submit" aria-label={chatTarget === "shell" ? "Run command" : "Send message"} disabled={chatSending || !chatInput.trim()}>
+                  <Icon name="send" className="size-4" />
+                </button>
+              </div>
             </form>
           ) : null}
         </>

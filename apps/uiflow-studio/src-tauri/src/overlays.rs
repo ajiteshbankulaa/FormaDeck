@@ -31,7 +31,7 @@ impl Default for EdgeRailConfig {
             side: "right".to_string(),
             trigger: "hover".to_string(),
             handle_style: "minimal".to_string(),
-            width: 380.0,
+            width: 420.0,
             height: 640.0,
             theme: "obsidian".to_string(),
         }
@@ -159,9 +159,14 @@ pub fn set_rail_expanded(
     app: &AppHandle,
     store: &RailStateStore,
     expanded: bool,
+    peek: bool,
 ) -> Result<(), String> {
     store.set_expanded(expanded);
-    let cfg = store.get_config();
+    let mut cfg = store.get_config();
+    if expanded && peek {
+        cfg.width = 300.0;
+        cfg.height = 232.0;
+    }
     position_main_rail(app, &cfg, expanded)
 }
 
@@ -240,7 +245,7 @@ mod tests {
         assert_eq!(def.theme, "obsidian");
         assert_eq!(def.collapsed_width(), 18.0);
         assert_eq!(def.target_width(false), 18.0);
-        assert_eq!(def.target_width(true), 398.0);
+        assert_eq!(def.target_width(true), 438.0);
 
         let custom = EdgeRailConfig {
             side: "LEFT".into(),

@@ -26,7 +26,7 @@ export const DEFAULT_RAIL_CONFIG: EdgeRailConfig = {
   side: "right",
   trigger: "hover",
   handleStyle: "minimal",
-  width: 380,
+  width: 420,
   height: 640,
   theme: "obsidian",
 };
