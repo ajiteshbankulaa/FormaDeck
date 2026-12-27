@@ -34,12 +34,14 @@ export const MODEL_OPTIONS: Partial<Record<QuickCommandTarget, Array<{ value: st
   ],
   antigravity: [
     { value: "auto", label: "Auto" },
-    { value: "Gemini Neon", label: "Gemini Neon" },
     { value: "Gemini Helium", label: "Gemini Helium" },
+    { value: "Gemini Neon", label: "Gemini Neon" },
     { value: "Gemini Carbon", label: "Gemini Carbon" },
     { value: "Gemini Hydrogen", label: "Gemini Hydrogen" },
-    { value: "Orchestrator (Neon)", label: "Orchestrator (Neon)" },
-    { value: "Orchestrator (Carbon)", label: "Orchestrator (Carbon)" },
+    { value: "Claude Opus 5.5", label: "Claude Opus 5.5" },
+    { value: "Claude Sonnet 5.5", label: "Claude Sonnet 5.5" },
+    { value: "Gemini 3.8 Flash", label: "Gemini 3.8 Flash" },
+    { value: "Gemini 3.5 Flash Lite", label: "Gemini 3.5 Flash Lite" },
   ],
   claude: [
     { value: "auto", label: "Auto" },

@@ -300,19 +300,30 @@ pub fn launch_interactive_agent(
 }
 
 fn resolve_antigravity_model(model: Option<&str>, thinking: Option<&str>) -> String {
-    let effort_label = |raw: Option<&str>| match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("low") => "Low",
-        Some("medium") => "Medium",
-        Some("xhigh") => "XHigh",
-        _ => "High",
+    let effort = match thinking.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("low") => "low",
+        Some("medium") => "medium",
+        Some("xhigh") => "xhigh",
+        _ => "high",
     };
+    let effort_capped = if effort == "xhigh" { "high" } else { effort };
     let raw = model.map(str::trim).filter(|s| !s.is_empty() && *s != "auto");
     match raw {
-        Some("Gemini Neon") | Some("Gemini Helium") | Some("Gemini Carbon") | Some("Gemini Hydrogen") => {
-            format!("{} ({})", raw.unwrap(), effort_label(thinking))
+        Some("Gemini Neon") => format!("gemini-4-neon-{effort}"),
+        Some("Gemini Helium") | None => {
+            if effort == "xhigh" {
+                "gemini-helium-tiered-high".to_string()
+            } else {
+                format!("gemini-helium-{effort}")
+            }
         }
+        Some("Gemini Carbon") => format!("gemini-4-carbon-{effort_capped}"),
+        Some("Gemini Hydrogen") => format!("gemini-4-hydrogen-{effort}"),
+        Some("Claude Opus 5.5") => format!("claude-opus-5-5-{effort_capped}"),
+        Some("Claude Sonnet 5.5") => format!("claude-sonnet-5-5-{effort_capped}"),
+        Some("Gemini 3.8 Flash") => "gemini-3.8-flash-tiered".to_string(),
+        Some("Gemini 3.5 Flash Lite") => "gemini-3.5-flash-lite".to_string(),
         Some(other) => other.to_string(),
-        None => format!("Gemini Helium ({})", effort_label(thinking)),
     }
 }
 
@@ -562,19 +573,18 @@ pub fn discover_models() -> DiscoveredModels {
         }
     }
 
-    // Antigravity real model catalog + documented ConversationService aliases
+    // Antigravity real ConversationService model catalog
     models_by_agent.insert(
         "antigravity".to_string(),
         vec![
-            "Gemini Neon".into(),
             "Gemini Helium".into(),
+            "Gemini Neon".into(),
             "Gemini Carbon".into(),
             "Gemini Hydrogen".into(),
-            "Orchestrator (Neon)".into(),
-            "Orchestrator (Carbon)".into(),
-            "pro".into(),
-            "flash".into(),
-            "flash_lite".into(),
+            "Claude Opus 5.5".into(),
+            "Claude Sonnet 5.5".into(),
+            "Gemini 3.8 Flash".into(),
+            "Gemini 3.5 Flash Lite".into(),
         ],
     );
     defaults_by_agent.insert("antigravity".to_string(), "Gemini Helium".to_string());
@@ -622,23 +632,23 @@ mod tests {
     fn maps_antigravity_models_with_thinking_levels() {
         assert_eq!(
             resolve_antigravity_model(Some("Gemini Neon"), Some("xhigh")),
-            "Gemini Neon (XHigh)"
+            "gemini-4-neon-xhigh"
         );
         assert_eq!(
             resolve_antigravity_model(Some("Gemini Helium"), Some("low")),
-            "Gemini Helium (Low)"
+            "gemini-helium-low"
         );
         assert_eq!(
-            resolve_antigravity_model(Some("Orchestrator (Neon)"), Some("high")),
-            "Orchestrator (Neon)"
+            resolve_antigravity_model(Some("Claude Opus 5.5"), Some("xhigh")),
+            "claude-opus-5-5-high"
         );
         assert_eq!(
-            resolve_antigravity_model(Some("pro"), Some("medium")),
-            "pro"
+            resolve_antigravity_model(Some("Gemini 3.8 Flash"), Some("high")),
+            "gemini-3.8-flash-tiered"
         );
         assert_eq!(
             resolve_antigravity_model(None, None),
-            "Gemini Helium (High)"
+            "gemini-helium-high"
         );
     }
 }
