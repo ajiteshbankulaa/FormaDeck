@@ -1145,22 +1145,68 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 }
 
 fn handle_client(mut stream: TcpStream, hub: &SwarmHub) {
-    let mut buf = vec![0u8; 64 * 1024];
-    let Ok(n) = stream.read(&mut buf) else {
-        return;
+    const MAX_REQ_BYTES: usize = 512 * 1024;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() >= MAX_REQ_BYTES {
+            write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "application/json",
+                r#"{"error":"request too large"}"#,
+            );
+            return;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
     };
-    if n == 0 {
-        return;
-    }
-    let raw = String::from_utf8_lossy(&buf[..n]);
-    let Some((head, body)) = raw.split_once("\r\n\r\n") else {
-        write_http_response(&mut stream, "400 Bad Request", "application/json", r#"{"error":"bad request"}"#);
-        return;
-    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
     let request_line = head.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
+
+    let mut content_length: usize = 0;
+    let mut wants_continue = false;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "content-length" {
+                content_length = val.parse::<usize>().unwrap_or(0).min(MAX_REQ_BYTES);
+            } else if key == "expect" && val.to_ascii_lowercase().contains("100-continue") {
+                wants_continue = true;
+            }
+        }
+    }
+    if wants_continue {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = stream.flush();
+    }
+    let body_start = header_end + 4;
+    let target_len = (body_start + content_length).min(MAX_REQ_BYTES);
+    while buf.len() < target_len {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let take = n.min(MAX_REQ_BYTES.saturating_sub(buf.len()));
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+    }
+    let body_end = if content_length > 0 {
+        (body_start + content_length).min(buf.len())
+    } else {
+        buf.len()
+    };
+    let body = String::from_utf8_lossy(&buf[body_start..body_end]);
 
     if method == "GET" && path == "/health" {
         write_http_response(
@@ -1172,7 +1218,7 @@ fn handle_client(mut stream: TcpStream, hub: &SwarmHub) {
         return;
     }
     if method == "POST" && path == "/mcp" {
-        let resp = handle_json_rpc(hub, body);
+        let resp = handle_json_rpc(hub, &body);
         let text = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string());
         write_http_response(&mut stream, "200 OK", "application/json", &text);
         return;
@@ -1343,5 +1389,41 @@ mod tests {
         let snap = hub.snapshot();
         assert_eq!(snap.connected_agents, vec!["codex"]);
         assert!(snap.last_activity_ms > 0);
+    }
+
+    #[test]
+    fn http_server_handles_expect_100_continue_and_split_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = SwarmHub::in_memory();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client(stream, &hub);
+        });
+
+        let payload = r#"{"jsonrpc":"2.0","id":"t1","method":"tools/call","params":{"name":"list_locks","arguments":{"projectPath":"C:/repo"}}}"#;
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let headers = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        client.write_all(headers.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut cont = [0u8; 64];
+        let n = client.read(&mut cont).unwrap();
+        let cont_str = String::from_utf8_lossy(&cont[..n]);
+        assert!(cont_str.contains("100 Continue"), "got: {cont_str}");
+
+        client.write_all(payload.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        handle.join().unwrap();
+        assert!(resp.contains("200 OK"), "got: {resp}");
+        assert!(resp.contains("\"id\":\"t1\""), "got: {resp}");
+        assert!(resp.contains("\"isError\":false"), "got: {resp}");
     }
 }

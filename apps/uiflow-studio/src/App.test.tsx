@@ -534,4 +534,18 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(cloned).toHaveLength(21);
     expect(getWorkerDeps(cloned[20]!)).toHaveLength(20);
   });
+
+  it("opens Bulk Fan-Out in Swarm UI and generates 13 workers (12 clones + synthesizer)", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId("edge-handle"));
+    fireEvent.click(screen.getByTestId("view-swarm"));
+    fireEvent.click(await screen.findByTestId("new-swarm-task-btn"));
+    fireEvent.click(screen.getByTestId("toggle-bulk-fanout"));
+    fireEvent.click(screen.getByRole("button", { name: "Clone N copies" }));
+    fireEvent.click(screen.getByRole("button", { name: "12" }));
+    fireEvent.click(screen.getByTestId("generate-bulk-workers"));
+
+    expect(await screen.findByText("Workers (13)")).toBeVisible();
+    expect(screen.getByTestId("launch-swarm-btn")).toHaveTextContent("Launch Swarm (13)");
+  });
 });
