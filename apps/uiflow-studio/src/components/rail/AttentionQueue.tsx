@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { SwarmQuestionInfo, SyncedAgentSession } from "../../lib/daemon";
+import { useEffect, useState, type ReactNode } from "react";
+import type { StructuredQuestion, SwarmQuestionInfo, SyncedAgentSession } from "../../lib/daemon";
 import { cn } from "../../lib/format";
 import { ReviewHandoff, type Handoff } from "../Handoff";
 import { Icon } from "../icons";
@@ -25,6 +25,7 @@ interface AttentionQueueProps {
   onReplyThread: (thread: ChatThread, answer: string) => void;
   onDismissThread: (id: string) => void;
   onReplyExternal: (session: SyncedAgentSession, answer: string) => void;
+  onReplyExternalInFormadeck?: (session: SyncedAgentSession, answer: string) => void;
   onCopyFocusExternal: (session: SyncedAgentSession, answer: string) => void;
   onDismissExternal: (session: SyncedAgentSession) => void;
   onAnswerSwarmQuestion: (id: string, answer: string) => void;
@@ -77,6 +78,174 @@ const KIND_META: Record<
   },
 };
 
+interface QuestionPromptFormProps {
+  itemKey: string;
+  questions: StructuredQuestion[];
+  fallbackText: string;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  placeholder: string;
+  primaryLabel: string;
+  onSubmit: (formattedAnswer: string) => void;
+  secondaryAction?: {
+    label: string;
+    onClick: (formattedAnswer: string) => void;
+  };
+  footerLeft?: ReactNode;
+  ariaLabel: string;
+}
+
+function QuestionPromptForm({
+  itemKey,
+  questions,
+  fallbackText,
+  draft,
+  onDraftChange,
+  placeholder,
+  primaryLabel,
+  onSubmit,
+  secondaryAction,
+  footerLeft,
+  ariaLabel,
+}: QuestionPromptFormProps) {
+  const [selectedByIdx, setSelectedByIdx] = useState<Record<number, string[]>>({});
+
+  useEffect(() => {
+    setSelectedByIdx({});
+  }, [itemKey]);
+
+  const hasOptions = questions.some((q) => q.options.length > 0);
+  const selectedCount = Object.values(selectedByIdx).reduce((sum, list) => sum + list.length, 0);
+  const canSubmit = selectedCount > 0 || draft.trim().length > 0;
+
+  const toggleOption = (idx: number, option: string, multiSelect: boolean) => {
+    setSelectedByIdx((prev) => {
+      const current = prev[idx] ?? [];
+      if (multiSelect) {
+        const next = current.includes(option)
+          ? current.filter((item) => item !== option)
+          : [...current, option];
+        return { ...prev, [idx]: next };
+      }
+      const next = current.length === 1 && current[0] === option ? [] : [option];
+      return { ...prev, [idx]: next };
+    });
+  };
+
+  const composeAnswer = (): string => {
+    const parts: string[] = [];
+    questions.forEach((q, idx) => {
+      const picked = selectedByIdx[idx] ?? [];
+      if (picked.length > 0) {
+        const prefix = questions.length > 1 ? `${idx + 1}. ` : "";
+        parts.push(`${prefix}${q.question}: ${picked.join(", ")}`);
+      }
+    });
+    const note = draft.trim();
+    if (note) {
+      parts.push(parts.length > 0 ? `Note: ${note}` : note);
+    }
+    return parts.join("\n").trim();
+  };
+
+  const handlePrimary = () => {
+    const formatted = composeAnswer();
+    if (!formatted) return;
+    setSelectedByIdx({});
+    onSubmit(formatted);
+  };
+
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handlePrimary();
+      }}
+    >
+      {questions.length > 0 ? (
+        <div className="max-h-44 space-y-2 overflow-y-auto pr-0.5" data-testid="structured-questions">
+          {questions.map((q, idx) => {
+            const picked = selectedByIdx[idx] ?? [];
+            return (
+              <div key={`${itemKey}-q-${idx}`} className="space-y-1.5">
+                <p className="text-[12.5px] leading-snug">
+                  {questions.length > 1 ? <span className="mr-1 font-mono text-[11px] opacity-70">{idx + 1}.</span> : null}
+                  {q.question}
+                </p>
+                {q.options.length > 0 ? (
+                  <div className="space-y-1">
+                    {q.multiSelect ? (
+                      <div className="text-[10.5px] text-[var(--fd-muted)]">Select all that apply</div>
+                    ) : null}
+                    <div className="flex flex-wrap gap-1.5" data-testid="external-question-choices">
+                      {q.options.map((choice) => {
+                        const active = picked.includes(choice);
+                        return (
+                          <button
+                            key={choice}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleOption(idx, choice, q.multiSelect)}
+                            className={cn(
+                              "fd-pill py-1 text-[11px] font-medium transition-colors",
+                              active
+                                ? "border-transparent bg-[var(--fd-cta-bg)] text-[var(--fd-cta-fg)]"
+                                : undefined,
+                            )}
+                          >
+                            {active ? "✓ " : ""}
+                            {choice}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
+          {fallbackText}
+        </p>
+      )}
+      <textarea
+        aria-label={ariaLabel}
+        rows={2}
+        placeholder={hasOptions ? "Optional note or custom answer…" : placeholder}
+        value={draft}
+        onChange={(e) => onDraftChange(e.target.value)}
+        className="w-full rounded border border-[var(--fd-border)] bg-transparent px-2 py-1.5 text-[12px]"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">{footerLeft}</div>
+        <div className="flex items-center gap-1.5">
+          {secondaryAction ? (
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onClick={() => {
+                const formatted = composeAnswer();
+                if (!formatted) return;
+                setSelectedByIdx({});
+                secondaryAction.onClick(formatted);
+              }}
+              className="rounded border border-[var(--fd-border)] px-2 py-1 text-[11px] text-[var(--fd-muted)] hover:bg-white/[0.06] disabled:opacity-40"
+            >
+              {secondaryAction.label}
+            </button>
+          ) : null}
+          <button type="submit" className="primary" disabled={!canSubmit}>
+            {primaryLabel}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
 export function AttentionQueue({
   theme,
   items,
@@ -89,6 +258,7 @@ export function AttentionQueue({
   onReplyThread,
   onDismissThread,
   onReplyExternal,
+  onReplyExternalInFormadeck,
   onCopyFocusExternal,
   onDismissExternal,
   onAnswerSwarmQuestion,
@@ -247,26 +417,17 @@ export function AttentionQueue({
           ) : null}
 
           {current.kind === "managed-question" ? (
-            <form
-              className="space-y-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!draft.trim()) return;
-                onReplyThread(current.thread, draft.trim());
-              }}
-            >
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
-                {current.thread.messages[current.thread.messages.length - 1]?.text}
-              </p>
-              <textarea
-                aria-label={`Reply to ${current.thread.target}`}
-                rows={2}
-                placeholder={`Replying to ${current.thread.target} in ${current.projectName}…`}
-                value={draft}
-                onChange={(e) => onDraftChange(current.key, e.target.value)}
-                className={cn("w-full rounded border bg-transparent px-2 py-1.5 text-[12px]", borderCls)}
-              />
-              <div className="flex items-center justify-between gap-2">
+            <QuestionPromptForm
+              itemKey={current.key}
+              questions={current.thread.pendingQuestions ?? []}
+              fallbackText={current.thread.messages[current.thread.messages.length - 1]?.text ?? ""}
+              draft={draft}
+              onDraftChange={(val) => onDraftChange(current.key, val)}
+              placeholder={`Replying to ${current.thread.target} in ${current.projectName}…`}
+              ariaLabel={`Reply to ${current.thread.target}`}
+              primaryLabel="Send reply ↑"
+              onSubmit={(answer) => onReplyThread(current.thread, answer)}
+              footerLeft={
                 <button
                   type="button"
                   onClick={() => onOpenThread(current.thread)}
@@ -274,129 +435,120 @@ export function AttentionQueue({
                 >
                   Open chat
                 </button>
-                <button type="submit" className="primary" disabled={!draft.trim()}>
-                  Send reply ↑
-                </button>
-              </div>
-            </form>
+              }
+            />
           ) : null}
 
           {current.kind === "external-question" ? (
-            <form
-              className="space-y-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!draft.trim()) return;
-                if (current.session.resumableCli) {
-                  onReplyExternal(current.session, draft.trim());
-                } else {
-                  onCopyFocusExternal(current.session, draft.trim());
-                }
-              }}
-            >
-              <div className={cn("text-[11px]", mutedCls)}>
-                {current.session.shortId} · {formatAge(current.session.updatedSecsAgo)} ago ·{" "}
-                {current.session.resumableCli
-                  ? `Resumes ${current.session.resumableCli} session`
-                  : `Copies reply & focuses ${current.session.source}`}
-              </div>
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
-                {current.session.lastMessage || current.session.summary}
-              </p>
-              {current.session.choices && current.session.choices.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5" data-testid="external-question-choices">
-                  {current.session.choices.map((choice) => (
-                    <button
-                      key={choice}
-                      type="button"
-                      onClick={() => {
-                        if (current.session.resumableCli) {
-                          onReplyExternal(current.session, choice);
-                        } else {
-                          onCopyFocusExternal(current.session, choice);
-                        }
-                      }}
-                      className="fd-pill py-1 text-[11px] font-medium"
-                    >
-                      {choice}
-                    </button>
-                  ))}
+            (() => {
+              const extQuestions: StructuredQuestion[] =
+                current.session.questions && current.session.questions.length > 0
+                  ? current.session.questions
+                  : current.session.choices && current.session.choices.length > 0
+                    ? [
+                        {
+                          question: current.session.lastMessage || current.session.summary,
+                          options: current.session.choices,
+                          multiSelect: false,
+                        },
+                      ]
+                    : [];
+              const isAntigravityExternal =
+                !current.session.resumableCli &&
+                current.session.source.toLowerCase() === "antigravity" &&
+                Boolean(onReplyExternalInFormadeck);
+              return (
+                <div className="space-y-1.5">
+                  <div className={cn("text-[11px]", mutedCls)}>
+                    {current.session.shortId} · {formatAge(current.session.updatedSecsAgo)} ago ·{" "}
+                    {current.session.resumableCli
+                      ? `Resumes ${current.session.resumableCli} session`
+                      : isAntigravityExternal
+                        ? "Continues in FormaDeck"
+                        : `Copies reply & focuses ${current.session.source}`}
+                  </div>
+                  <QuestionPromptForm
+                    itemKey={current.key}
+                    questions={extQuestions}
+                    fallbackText={current.session.lastMessage || current.session.summary}
+                    draft={draft}
+                    onDraftChange={(val) => onDraftChange(current.key, val)}
+                    placeholder={
+                      current.session.resumableCli
+                        ? `Replying to ${current.session.source} in ${current.projectName}…`
+                        : isAntigravityExternal
+                          ? `Reply to continue in FormaDeck…`
+                          : `Write reply to copy & focus ${current.session.source}…`
+                    }
+                    ariaLabel={`Reply to ${current.session.source}`}
+                    primaryLabel={
+                      current.session.resumableCli
+                        ? "Send reply ↑"
+                        : isAntigravityExternal
+                          ? "Reply in FormaDeck ↑"
+                          : `Copy & focus ${current.session.source}`
+                    }
+                    onSubmit={(answer) => {
+                      if (current.session.resumableCli) {
+                        onReplyExternal(current.session, answer);
+                      } else if (isAntigravityExternal && onReplyExternalInFormadeck) {
+                        onReplyExternalInFormadeck(current.session, answer);
+                      } else {
+                        onCopyFocusExternal(current.session, answer);
+                      }
+                    }}
+                    secondaryAction={
+                      isAntigravityExternal
+                        ? {
+                            label: "Copy & focus",
+                            onClick: (answer) => onCopyFocusExternal(current.session, answer),
+                          }
+                        : undefined
+                    }
+                    footerLeft={
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(current.session)}
+                        className={cn("text-[11.5px] hover:underline", mutedCls)}
+                      >
+                        Open chat
+                      </button>
+                    }
+                  />
                 </div>
-              ) : null}
-              <textarea
-                aria-label={`Reply to ${current.session.source}`}
-                rows={2}
-                placeholder={
-                  current.session.resumableCli
-                    ? `Replying to ${current.session.source} in ${current.projectName}…`
-                    : `Write reply to copy & focus ${current.session.source}…`
-                }
-                value={draft}
-                onChange={(e) => onDraftChange(current.key, e.target.value)}
-                className={cn("w-full rounded border bg-transparent px-2 py-1.5 text-[12px]", borderCls)}
-              />
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenSession(current.session)}
-                  className={cn("text-[11.5px] hover:underline", mutedCls)}
-                >
-                  Open chat
-                </button>
-                <button type="submit" className="primary" disabled={!draft.trim()}>
-                  {current.session.resumableCli
-                    ? "Send reply ↑"
-                    : `Copy & focus ${current.session.source}`}
-                </button>
-              </div>
-            </form>
+              );
+            })()
           ) : null}
 
           {current.kind === "swarm-question" ? (
-            <form
-              className="space-y-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!draft.trim()) return;
-                onAnswerSwarmQuestion(current.question.id, draft.trim());
-              }}
-            >
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
-                {current.question.question}
-              </p>
-              {current.question.choices.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {current.question.choices.map((choice) => (
-                    <button
-                      key={choice}
-                      type="button"
-                      onClick={() => onAnswerSwarmQuestion(current.question.id, choice)}
-                      className={cn("rounded border px-2 py-1 text-[11.5px] font-medium", borderCls, hoverBg)}
-                    >
-                      {choice}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <textarea
-                aria-label={`Reply to ${current.question.agent}`}
-                rows={2}
-                placeholder={`Answer ${current.question.agent} in ${current.projectName}…`}
-                value={draft}
-                onChange={(e) => onDraftChange(current.key, e.target.value)}
-                className={cn("w-full rounded border bg-transparent px-2 py-1.5 text-[12px]", borderCls)}
-              />
-              <div className="flex items-center justify-between gap-2">
+            <QuestionPromptForm
+              itemKey={current.key}
+              questions={
+                current.question.choices.length > 0
+                  ? [
+                      {
+                        question: current.question.question,
+                        options: current.question.choices,
+                        multiSelect: false,
+                      },
+                    ]
+                  : []
+              }
+              fallbackText={current.question.question}
+              draft={draft}
+              onDraftChange={(val) => onDraftChange(current.key, val)}
+              placeholder={`Answer ${current.question.agent} in ${current.projectName}…`}
+              ariaLabel={`Reply to ${current.question.agent}`}
+              primaryLabel="Send reply ↑"
+              onSubmit={(answer) => onAnswerSwarmQuestion(current.question.id, answer)}
+              footerLeft={
                 <span className={cn("text-[11px]", mutedCls)}>
                   {current.question.fallbackIfAway
                     ? `AFK fallback: ${current.question.fallbackIfAway}`
                     : "Structured MCP request"}
                 </span>
-                <button type="submit" className="primary" disabled={!draft.trim()}>
-                  Send reply ↑
-                </button>
-              </div>
-            </form>
+              }
+            />
           ) : null}
 
           {current.kind === "failure" ? (

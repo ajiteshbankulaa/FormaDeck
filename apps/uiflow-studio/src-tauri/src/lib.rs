@@ -510,6 +510,7 @@ async fn uiflow_antigravity_stream_conversation(
     model: Option<String>,
     thinking: Option<String>,
     prompt: String,
+    previous_session_id: Option<String>,
     timeout_secs: Option<u64>,
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<(), String> {
@@ -521,6 +522,7 @@ async fn uiflow_antigravity_stream_conversation(
             model,
             thinking,
             prompt,
+            previous_session_id,
             timeout,
             channel,
         )

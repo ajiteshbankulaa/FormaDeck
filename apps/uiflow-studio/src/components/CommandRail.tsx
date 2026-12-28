@@ -294,14 +294,28 @@ export function CommandRail({
     () => threads.filter((t) => t.state === "failure" && !t.seen),
     [threads],
   );
+  const managedSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const t of threads) {
+      if (t.session) ids.add(t.session);
+      for (const p of t.pastSessions ?? []) ids.add(p);
+    }
+    return ids;
+  }, [threads]);
+  const managedSessionIdsRef = useRef(managedSessionIds);
+  managedSessionIdsRef.current = managedSessionIds;
+  const visibleSyncedSessions = useMemo(
+    () => syncedSessions.filter((s) => !managedSessionIds.has(s.sessionId)),
+    [syncedSessions, managedSessionIds],
+  );
   const externalQuestions = useMemo(
     () =>
-      syncedSessions.filter((s) => {
+      visibleSyncedSessions.filter((s) => {
         if (!s.needsReply) return false;
         const key = `${s.source}:${s.sessionId}`;
         return (dismissedExternal[key] ?? 0) < s.updatedAtMs;
       }),
-    [syncedSessions, dismissedExternal],
+    [visibleSyncedSessions, dismissedExternal],
   );
   const readyHandoffs = useMemo(
     () =>
@@ -424,10 +438,8 @@ export function CommandRail({
 
   const observed = useMemo(
     () =>
-      syncedSessions.filter(
-        (s) => s.status === "active" && !threads.some((t) => t.session === s.sessionId),
-      ),
-    [syncedSessions, threads],
+      visibleSyncedSessions.filter((s) => s.status === "active"),
+    [visibleSyncedSessions],
   );
 
   useEffect(() => {
@@ -604,6 +616,7 @@ export function CommandRail({
       if (seenExternal.current !== null && mode === "rail") {
         let shouldExpand = false;
         for (const s of list) {
+          if (managedSessionIdsRef.current.has(s.sessionId)) continue;
           const key = `${s.source}:${s.sessionId}`;
           const prev = seenExternal.current.get(key);
           if (s.needsReply && (!prev || !prev.needsReply || s.updatedAtMs > prev.updatedAtMs)) {
@@ -914,6 +927,7 @@ export function CommandRail({
       state: "running",
       updated: start,
       seen: false,
+      pendingQuestions: undefined,
       policy: effective,
       detail: "Starting…",
       cwd: root,
@@ -928,19 +942,30 @@ export function CommandRail({
     if (openChat && (!fresh || !fleetMode)) setView("chat");
     let finalState: ChatThread["state"] = "failure";
     let sessionId = thread.session;
-    const update = (patch: Partial<ChatMessage>, session?: string, detail?: string) =>
+    let receivedQuestions: import("../lib/daemon").StructuredQuestion[] = [];
+    const update = (
+      patch: Partial<ChatMessage>,
+      session?: string,
+      detail?: string,
+      pendingQuestions?: import("../lib/daemon").StructuredQuestion[],
+    ) =>
       setThreads((prev) =>
-        prev.map((t) =>
-          t.id !== id
-            ? t
-            : {
-                ...t,
-                updated: Date.now(),
-                detail: detail || t.detail,
-                session: session || t.session,
-                messages: t.messages.map((m) => (m.id === reply.id ? { ...m, ...patch } : m)),
-              },
-        ),
+        prev.map((t) => {
+          if (t.id !== id) return t;
+          const pastSessions =
+            session && t.session && session !== t.session
+              ? [...new Set([...(t.pastSessions ?? []), t.session])]
+              : t.pastSessions;
+          return {
+            ...t,
+            updated: Date.now(),
+            detail: detail || t.detail,
+            session: session || t.session,
+            ...(pastSessions !== t.pastSessions && { pastSessions }),
+            ...(pendingQuestions !== undefined && { pendingQuestions }),
+            messages: t.messages.map((m) => (m.id === reply.id ? { ...m, ...patch } : m)),
+          };
+        }),
       );
     let output = "";
     try {
@@ -950,16 +975,31 @@ export function CommandRail({
         finalState = res.result.ok ? "complete" : "failure";
         update({ text: res.result.stdout || res.result.stderr || "(no output)", ok: res.result.ok });
       } else if (target === "antigravity") {
+        const latestPrompt = text || "Analyze the attached image(s).";
+        const agPrompt =
+          thread.messages.length > 0
+            ? [
+                "Continue this conversation:",
+                ...thread.messages
+                  .slice(-6)
+                  .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.slice(0, 1200)}`),
+                `Latest user message:\n${latestPrompt}`,
+              ].join("\n\n")
+            : latestPrompt;
         await streamAntigravityConversation(
           root,
-          text.slice(0, 56),
+          next.title,
           chatModel !== "auto" ? chatModel : undefined,
           thinkingLevel !== "auto" ? thinkingLevel : undefined,
-          text || "Analyze the attached image(s).",
+          agPrompt,
+          thread.session,
           effective.timeout,
           (event) => {
             if (event.session) sessionId = event.session;
             if (event.delta) output += event.delta;
+            if (event.questions && event.questions.length > 0) {
+              receivedQuestions = event.questions;
+            }
             update(
               {
                 text: output,
@@ -967,10 +1007,12 @@ export function CommandRail({
               },
               event.session,
               event.status,
+              event.questions && event.questions.length > 0 ? event.questions : undefined,
             );
           },
         );
-        finalState = outcome(true, output, false);
+        finalState =
+          receivedQuestions.length > 0 ? "question" : outcome(true, output, Boolean(sessionId));
         update({ ok: true });
       } else if (adapters.some((a) => a.id === target && a.mode === "interactive")) {
         if (text) {
@@ -1856,7 +1898,7 @@ export function CommandRail({
             busyKey={busyKey}
             onResolvePermission={(q, approved) => void handleResolve(q, approved)}
             onReplyThread={(t, answer) => {
-              if (!t.session) {
+              if (!t.session && t.target !== "antigravity") {
                 flash("This chat has no resumable session yet — open it to send a new message.");
                 return;
               }
@@ -1866,7 +1908,11 @@ export function CommandRail({
             }}
             onDismissThread={(id) =>
               setThreads((prev) =>
-                prev.map((row) => (row.id === id ? { ...row, seen: true, updated: Date.now() } : row)),
+                prev.map((row) =>
+                  row.id === id
+                    ? { ...row, seen: true, pendingQuestions: undefined, updated: Date.now() }
+                    : row,
+                ),
               )
             }
             onReplyExternal={(s, answer) => {
@@ -1876,6 +1922,37 @@ export function CommandRail({
               if (created) {
                 void dispatchMessage(answer, created.target, created.cwd, created, false, defaultPolicy, true);
               }
+            }}
+            onReplyExternalInFormadeck={(s, answer) => {
+              setDraft(`ext:${s.source}:${s.sessionId}`, "");
+              handleDismissExternal(s);
+              const thread: ChatThread = {
+                id: crypto.randomUUID(),
+                title: `${s.source}: ${s.projectName}`,
+                target: "antigravity",
+                session: s.sessionId,
+                cwd: s.projectPath ?? activeRepoRoot ?? undefined,
+                policy: defaultPolicy,
+                messages: s.lastMessage
+                  ? [
+                      {
+                        id: `ext-${s.sessionId}`,
+                        role: "assistant",
+                        target: "antigravity",
+                        text: s.lastMessage,
+                        ok: true,
+                        timestamp: shortClock(),
+                      },
+                    ]
+                  : [],
+              };
+              setThreads((prev) => [thread, ...prev]);
+              setActiveThreadId(thread.id);
+              setChatTarget("antigravity");
+              setSelectedSession(null);
+              setSelectedSessionKey(null);
+              if (s.projectPath) setActiveRepoRoot(s.projectPath);
+              void dispatchMessage(answer, "antigravity", thread.cwd, thread, false, defaultPolicy, true);
             }}
             onCopyFocusExternal={handleCopyFocusExternal}
             onDismissExternal={handleDismissExternal}
@@ -2063,7 +2140,7 @@ export function CommandRail({
                 activeRepoRoot={activeRepoRoot}
                 gitDetails={gitDetails}
                 threads={threads}
-                syncedSessions={syncedSessions}
+                syncedSessions={visibleSyncedSessions}
                 dismissedExternal={dismissedExternal}
                 expandedFolders={expandedFolders}
                 onToggleFolder={(id, path, currentlyExpanded) => {

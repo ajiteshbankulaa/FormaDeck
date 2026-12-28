@@ -359,10 +359,90 @@ describe("FormaDeck Edge Command Rail", () => {
     );
 
     expect(screen.getByTestId("external-question-choices")).toBeVisible();
-    fireEvent.click(screen.getByText("Option A"));
+    const optionA = screen.getByRole("button", { name: "Option A" });
+    fireEvent.click(optionA);
+    expect(optionA).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Copy & focus Antigravity" }));
     expect(onCopyFocusExternal).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "conv-1" }),
-      "Option A",
+      "Pick one?: Option A",
+    );
+  });
+
+  it("supports multi-select grill-me questions with optional note and replies in FormaDeck", async () => {
+    const { AttentionQueue } = await import("./components/rail/AttentionQueue");
+    const { vi } = await import("vitest");
+    const onReplyExternalInFormadeck = vi.fn();
+    render(
+      <AttentionQueue
+        theme={{
+          borderCls: "border-white/10",
+          divideCls: "divide-white/10",
+          mutedCls: "text-white/60",
+          subtleBg: "bg-white/5",
+          hoverBg: "hover:bg-white/10",
+          accentText: "text-white",
+          accentLine: "bg-white",
+        }}
+        items={[
+          {
+            kind: "external-question",
+            key: "ext:Antigravity:conv-2",
+            session: {
+              source: "Antigravity",
+              sessionId: "conv-2",
+              shortId: "conv-2",
+              projectPath: "C:/dev/UIFlow",
+              projectName: "UIFlow",
+              status: "question",
+              summary: "Which platforms?",
+              lastMessage: "Which platforms?",
+              needsReply: true,
+              questions: [
+                {
+                  question: "Which platforms?",
+                  options: ["Web", "Desktop", "Mobile"],
+                  multiSelect: true,
+                },
+              ],
+              resumableCli: null,
+              updatedSecsAgo: 2,
+              updatedAtMs: Date.now(),
+              transcriptPath: null,
+            },
+            projectName: "UIFlow",
+            chatTitle: "conv-2",
+            agent: "Antigravity",
+          },
+        ]}
+        focusedKey="ext:Antigravity:conv-2"
+        onFocusKey={vi.fn()}
+        draftsByKey={{ "ext:Antigravity:conv-2": "Prioritize Windows" }}
+        onDraftChange={vi.fn()}
+        busyKey={null}
+        onResolvePermission={vi.fn()}
+        onReplyThread={vi.fn()}
+        onDismissThread={vi.fn()}
+        onReplyExternal={vi.fn()}
+        onReplyExternalInFormadeck={onReplyExternalInFormadeck}
+        onCopyFocusExternal={vi.fn()}
+        onDismissExternal={vi.fn()}
+        onAnswerSwarmQuestion={vi.fn()}
+        onDismissSwarmQuestion={vi.fn()}
+        onChangeQueue={vi.fn()}
+        onLaunchHandoff={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Select all that apply")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Web" }));
+    fireEvent.click(screen.getByRole("button", { name: "Desktop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply in FormaDeck ↑" }));
+    expect(onReplyExternalInFormadeck).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "conv-2" }),
+      "Which platforms?: Web, Desktop\nNote: Prioritize Windows",
     );
   });
 });

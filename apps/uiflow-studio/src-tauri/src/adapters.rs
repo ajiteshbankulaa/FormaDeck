@@ -407,6 +407,7 @@ pub fn antigravity_stream_conversation(
     model: Option<String>,
     thinking: Option<String>,
     prompt: String,
+    previous_session_id: Option<String>,
     timeout_secs: u64,
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<(), String> {
@@ -417,6 +418,7 @@ pub fn antigravity_stream_conversation(
         let model_id = resolve_antigravity_model(model.as_deref(), thinking.as_deref());
         let mut body_obj = json!({
             "model": model_id,
+            "tags": ["formadeck"],
             "prompt": [{ "text": prompt.trim() }],
         });
         if let Some(pid) = env_project {
@@ -434,6 +436,21 @@ pub fn antigravity_stream_conversation(
         if conv_id.is_empty() {
             let _ = channel.send(json!({ "delta": "Created Antigravity conversation." }));
             return Ok(());
+        }
+        if let Some(prev) = previous_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != conv_id)
+        {
+            let _ = antigravity_rpc(
+                &addr,
+                &csrf,
+                "UpdateConversation",
+                &json!({
+                    "conversationId": prev,
+                    "annotations": { "archived": true }
+                }),
+            );
         }
         let _ = channel.send(json!({
             "session": conv_id,
@@ -475,21 +492,42 @@ pub fn antigravity_stream_conversation(
                         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
                         if source == "MODEL" || kind == "PLANNER_RESPONSE" {
                             last_step_index = step_idx;
-                            if let Some((q_text, opts)) = crate::sessions::extract_structured_question(&val) {
-                                let formatted = if opts.is_empty() {
-                                    q_text
-                                } else {
-                                    format!(
-                                        "{q_text}\n\n{}",
-                                        opts.iter().map(|o| format!("- {o}")).collect::<Vec<_>>().join("\n")
-                                    )
-                                };
+                            if let Some(questions) = crate::sessions::extract_structured_question(&val) {
+                                let formatted = questions
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, q)| {
+                                        let prefix = if questions.len() > 1 {
+                                            format!("{}. ", i + 1)
+                                        } else {
+                                            String::new()
+                                        };
+                                        if q.options.is_empty() {
+                                            format!("{prefix}{}", q.question)
+                                        } else {
+                                            format!(
+                                                "{prefix}{}\n{}",
+                                                q.question,
+                                                q.options
+                                                    .iter()
+                                                    .map(|o| format!("- {o}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n")
+                                            )
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
                                 let delta = if got_answer {
                                     format!("\n\n{formatted}")
                                 } else {
                                     formatted
                                 };
-                                let _ = channel.send(json!({ "delta": delta, "session": conv_id }));
+                                let _ = channel.send(json!({
+                                    "delta": delta,
+                                    "session": conv_id,
+                                    "questions": questions
+                                }));
                                 return Ok(());
                             }
                             if let Some(content) = val

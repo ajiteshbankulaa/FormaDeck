@@ -508,6 +508,12 @@ export interface CustomSessionSource {
   cliTarget?: string | null;
 }
 
+export interface StructuredQuestion {
+  question: string;
+  options: string[];
+  multiSelect: boolean;
+}
+
 export interface SyncedAgentSession {
   source: string;
   sessionId: string;
@@ -519,6 +525,7 @@ export interface SyncedAgentSession {
   lastMessage: string;
   needsReply: boolean;
   choices?: string[];
+  questions?: StructuredQuestion[];
   resumableCli: string | null;
   updatedSecsAgo: number;
   updatedAtMs: number;
@@ -1133,14 +1140,27 @@ export async function streamAntigravityConversation(
   model: string | undefined,
   thinking: string | undefined,
   prompt: string,
+  previousSessionId: string | undefined,
   timeoutSecs: number,
-  onEvent: (event: { delta?: string; session?: string; status?: string; tokens?: number }) => void,
+  onEvent: (event: {
+    delta?: string;
+    session?: string;
+    status?: string;
+    tokens?: number;
+    questions?: StructuredQuestion[];
+  }) => void,
 ): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error("Desktop app required for Antigravity.");
   }
   const { Channel, invoke } = await import("@tauri-apps/api/core");
-  const channel = new Channel<{ delta?: string; session?: string; status?: string; tokens?: number }>();
+  const channel = new Channel<{
+    delta?: string;
+    session?: string;
+    status?: string;
+    tokens?: number;
+    questions?: StructuredQuestion[];
+  }>();
   channel.onmessage = onEvent;
   await invoke("uiflow_antigravity_stream_conversation", {
     projectPath: projectPath ?? null,
@@ -1148,6 +1168,7 @@ export async function streamAntigravityConversation(
     model: model ?? null,
     thinking: thinking ?? null,
     prompt,
+    previousSessionId: previousSessionId ?? null,
     timeoutSecs,
     channel,
   });

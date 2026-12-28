@@ -34,6 +34,16 @@ pub struct CustomSessionSource {
     pub cli_target: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredQuestion {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncedAgentSession {
@@ -48,6 +58,8 @@ pub struct SyncedAgentSession {
     pub needs_reply: bool,
     #[serde(default)]
     pub choices: Vec<String>,
+    #[serde(default)]
+    pub questions: Vec<StructuredQuestion>,
     pub resumable_cli: Option<String>,
     pub updated_secs_ago: u64,
     pub updated_at_ms: u64,
@@ -462,22 +474,44 @@ fn extract_options_list(val: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn parse_question_payload(raw_args: &Value) -> Option<(String, Vec<String>)> {
+fn parse_multi_select(val: &Value) -> bool {
+    val.get("is_multi_select")
+        .or_else(|| val.get("multiSelect"))
+        .or_else(|| val.get("multi_select"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn parse_question_payload(raw_args: &Value) -> Option<Vec<StructuredQuestion>> {
     if let Some(raw_questions) = raw_args.get("questions") {
         let parsed: Value = if let Some(s) = raw_questions.as_str() {
             serde_json::from_str(s).ok()?
         } else {
             raw_questions.clone()
         };
-        if let Some(first) = parsed.as_array().and_then(|a| a.first()) {
-            let question = first
-                .get("question")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let options = extract_options_list(first.get("options").or_else(|| first.get("choices")));
-            return Some((question, options));
+        if let Some(arr) = parsed.as_array() {
+            let mut out = Vec::new();
+            for item in arr.iter().take(6) {
+                let Some(question) = item
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let options = extract_options_list(item.get("options").or_else(|| item.get("choices")));
+                let multi_select = parse_multi_select(item);
+                out.push(StructuredQuestion {
+                    question,
+                    options,
+                    multi_select,
+                });
+            }
+            if !out.is_empty() {
+                return Some(out);
+            }
         }
     }
     let question = raw_args
@@ -489,7 +523,12 @@ fn parse_question_payload(raw_args: &Value) -> Option<(String, Vec<String>)> {
         .filter(|s| !s.is_empty())?
         .to_string();
     let options = extract_options_list(raw_args.get("options").or_else(|| raw_args.get("choices")));
-    Some((question, options))
+    let multi_select = parse_multi_select(raw_args);
+    Some(vec![StructuredQuestion {
+        question,
+        options,
+        multi_select,
+    }])
 }
 
 fn is_question_tool_name(name: &str) -> bool {
@@ -506,7 +545,7 @@ fn is_question_tool_name(name: &str) -> bool {
 }
 
 /// Tier 1 structured question extractor across Antigravity, Claude Code, Codex, and MCP tools.
-pub(crate) fn extract_structured_question(val: &Value) -> Option<(String, Vec<String>)> {
+pub(crate) fn extract_structured_question(val: &Value) -> Option<Vec<StructuredQuestion>> {
     // 1. Antigravity / generic `tool_calls` array
     if let Some(calls) = val.get("tool_calls").and_then(Value::as_array) {
         for call in calls {
@@ -527,10 +566,11 @@ pub(crate) fn extract_structured_question(val: &Value) -> Option<(String, Vec<St
                         .pointer("/ArtifactMetadata/Summary")
                         .and_then(Value::as_str)
                         .unwrap_or("Plan/artifact ready for your review.");
-                    return Some((
-                        truncate_text(summary, 220),
-                        vec!["Approve & proceed".to_string(), "Request changes".to_string()],
-                    ));
+                    return Some(vec![StructuredQuestion {
+                        question: truncate_text(summary, 220),
+                        options: vec!["Approve & proceed".to_string(), "Request changes".to_string()],
+                        multi_select: false,
+                    }]);
                 }
             }
             if name == "notify_user" {
@@ -540,7 +580,11 @@ pub(crate) fn extract_structured_question(val: &Value) -> Option<(String, Vec<St
                     .unwrap_or(false);
                 if blocked {
                     if let Some(msg) = args.get("Message").and_then(Value::as_str) {
-                        return Some((truncate_text(msg, 220), Vec::new()));
+                        return Some(vec![StructuredQuestion {
+                            question: truncate_text(msg, 220),
+                            options: Vec::new(),
+                            multi_select: false,
+                        }]);
                     }
                 }
             }
@@ -585,10 +629,11 @@ fn has_non_question_tool_calls(val: &Value) -> bool {
 fn extract_latest_from_jsonl(
     tail: &str,
     fallback_source: &str,
-) -> (String, String, bool, bool, Vec<String>) {
+) -> (String, String, bool, bool, Vec<String>, Vec<StructuredQuestion>) {
     let mut last_assistant: Option<String> = None;
     let mut fallback_step: Option<String> = None;
     let mut extracted_choices: Vec<String> = Vec::new();
+    let mut extracted_questions: Vec<StructuredQuestion> = Vec::new();
     let mut is_assistant_latest = false;
     let mut forced_question = false;
     let mut saw_meaningful = false;
@@ -644,10 +689,20 @@ fn extract_latest_from_jsonl(
             || has_non_question_tool_calls(&val);
         let ends_with_tool_call = content_ends_with_tool_call(&val);
 
-        if let Some((q_text, opts)) = ask_q {
+        if let Some(qs) = ask_q {
             if !saw_meaningful {
+                let q_text = if qs.len() > 1 {
+                    qs.iter()
+                        .enumerate()
+                        .map(|(i, q)| format!("{}. {}", i + 1, q.question))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    qs[0].question.clone()
+                };
                 last_assistant = Some(q_text);
-                extracted_choices = opts;
+                extracted_choices = qs.first().map(|q| q.options.clone()).unwrap_or_default();
+                extracted_questions = qs;
                 is_assistant_latest = true;
                 last_is_final_turn = true;
                 forced_question = true;
@@ -702,7 +757,14 @@ fn extract_latest_from_jsonl(
         forced_question || (is_assistant_latest && last_is_final_turn && looks_like_question(&full));
     let summary = truncate_text(&full, 88);
     let last_message = truncate_text(&full, 400);
-    (summary, last_message, needs_reply, last_is_final_turn, extracted_choices)
+    (
+        summary,
+        last_message,
+        needs_reply,
+        last_is_final_turn,
+        extracted_choices,
+        extracted_questions,
+    )
 }
 
 fn collect_files_by_ext(
@@ -785,6 +847,7 @@ fn make_session(
         last_message,
         needs_reply,
         choices: Vec::new(),
+        questions: Vec::new(),
         resumable_cli,
         updated_secs_ago,
         updated_at_ms,
@@ -824,7 +887,7 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
             let head = read_head(&transcript, 12 * 1024).unwrap_or_default();
             let tail = read_tail(&transcript, 24 * 1024).unwrap_or_default();
             let project_path = extract_workspace_from_head(&head);
-            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices, questions) =
                 extract_latest_from_jsonl(&tail, "Antigravity");
             let mut session = make_session(
                 "Antigravity",
@@ -841,6 +904,7 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 Some(transcript),
             );
             session.choices = choices;
+            session.questions = questions;
             session
         })
         .collect()
@@ -864,7 +928,7 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("codex")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices, questions) =
                 extract_latest_from_jsonl(&tail, "Codex");
             let mut session = make_session(
                 "Codex",
@@ -881,6 +945,7 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 Some(path),
             );
             session.choices = choices;
+            session.questions = questions;
             session
         })
         .collect()
@@ -904,7 +969,7 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("claude")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices, questions) =
                 extract_latest_from_jsonl(&tail, "Claude Code");
             let mut session = make_session(
                 "Claude Code",
@@ -921,6 +986,7 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 Some(path),
             );
             session.choices = choices;
+            session.questions = questions;
             session
         })
         .collect()
@@ -1135,7 +1201,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply, last_is_final_turn, choices) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn, choices, questions) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else {
                 let s = serde_json::from_str::<Value>(&head)
@@ -1148,7 +1214,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                     })
                     .unwrap_or_else(|| format!("{label} session"));
                 let q = looks_like_question(&s);
-                (truncate_text(&s, 88), truncate_text(&s, 400), q, true, Vec::new())
+                (truncate_text(&s, 88), truncate_text(&s, 400), q, true, Vec::new(), Vec::new())
             };
             let mut session = make_session(
                 label,
@@ -1165,6 +1231,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 Some(path),
             );
             session.choices = choices;
+            session.questions = questions;
             out.push(session);
         }
     }
@@ -1226,7 +1293,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply, last_is_final_turn, choices) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn, choices, questions) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else if ext == "json" {
                 if let Ok(val) = serde_json::from_str::<Value>(&tail) {
@@ -1237,10 +1304,10 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                         .and_then(extract_text_from_value)
                         .unwrap_or_else(|| format!("{label}: {stem}"));
                     let q = looks_like_question(&msg);
-                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q, true, Vec::new())
+                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q, true, Vec::new(), Vec::new())
                 } else {
                     let fallback = format!("{label}: {stem}");
-                    (fallback.clone(), fallback, false, true, Vec::new())
+                    (fallback.clone(), fallback, false, true, Vec::new(), Vec::new())
                 }
             } else {
                 let last_lines: String = tail
@@ -1259,7 +1326,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                     last_lines
                 };
                 let q = looks_like_question(&text);
-                (truncate_text(&text, 88), truncate_text(&text, 400), q, true, Vec::new())
+                (truncate_text(&text, 88), truncate_text(&text, 400), q, true, Vec::new(), Vec::new())
             };
             let mut session = make_session(
                 label,
@@ -1276,6 +1343,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 Some(path),
             );
             session.choices = choices;
+            session.questions = questions;
             session
         })
         .collect()
@@ -1541,7 +1609,7 @@ mod tests {
             "{\"role\":\"assistant\",\"content\":\"All tests passed.\"}\n",
             "{\"type\":\"token_count\",\"usage\":123}\n"
         );
-        let (summary, last_message, needs_reply, last_is_final, _) =
+        let (summary, last_message, needs_reply, last_is_final, _, _) =
             extract_latest_from_jsonl(tail, "Codex");
         assert!(last_is_final);
         assert!(!needs_reply);
@@ -1585,7 +1653,7 @@ mod tests {
             "{\"role\":\"assistant\",\"content\":\"Running checks.\"}\n",
             "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"bash\"}]}}\n"
         );
-        let (summary, last_message, needs_reply, last_is_final, _) =
+        let (summary, last_message, needs_reply, last_is_final, _, _) =
             extract_latest_from_jsonl(tail, "Claude Code");
         assert!(!last_is_final);
         assert!(!needs_reply);
@@ -1623,7 +1691,7 @@ mod tests {
         assert_eq!(stale.status, "idle");
 
         let user_tail = "{\"role\":\"user\",\"content\":\"Run build\"}\n";
-        let (_, _, _, user_final, _) = extract_latest_from_jsonl(user_tail, "Codex");
+        let (_, _, _, user_final, _, _) = extract_latest_from_jsonl(user_tail, "Codex");
         assert!(!user_final);
     }
 
@@ -1633,21 +1701,24 @@ mod tests {
             "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"ask_question\",\"args\":{\"questions\":\"[{\\\"question\\\":\\\"Pick one?\\\",\\\"options\\\":[\\\"Option A\\\",\\\"Option B\\\"]}]\"}}]}\n",
             "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"content\":\"Waiting\"}\n"
         );
-        let (_, msg, needs_reply, is_final, choices) =
+        let (_, msg, needs_reply, is_final, choices, questions) =
             extract_latest_from_jsonl(waiting_tail, "Antigravity");
         assert!(needs_reply);
         assert!(is_final);
         assert!(msg.contains("Pick one?"));
         assert_eq!(choices, vec!["Option A", "Option B"]);
+        assert_eq!(questions.len(), 1);
+        assert!(!questions[0].multi_select);
 
         let answered_tail = concat!(
             "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"ask_question\",\"args\":{\"questions\":\"[{\\\"question\\\":\\\"Pick one?\\\",\\\"options\\\":[\\\"Option A\\\",\\\"Option B\\\"]}]\"}}]}\n",
             "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"Option A\"}\n"
         );
-        let (_, _, needs_reply2, _, choices2) =
+        let (_, _, needs_reply2, _, choices2, questions2) =
             extract_latest_from_jsonl(answered_tail, "Antigravity");
         assert!(!needs_reply2);
         assert!(choices2.is_empty());
+        assert!(questions2.is_empty());
     }
 
     #[test]
@@ -1681,10 +1752,29 @@ mod tests {
     #[test]
     fn detects_claude_code_ask_user_question_tool_use() {
         let line = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}]}}"#;
-        let (_, msg, needs_reply, _, choices) = extract_latest_from_jsonl(line, "Claude Code");
+        let (_, msg, needs_reply, _, choices, questions) = extract_latest_from_jsonl(line, "Claude Code");
         assert!(needs_reply);
         assert!(msg.contains("Which database?"));
         assert_eq!(choices, vec!["Postgres", "SQLite"]);
+        assert_eq!(questions.len(), 1);
+        assert!(!questions[0].multi_select);
+    }
+
+    #[test]
+    fn parses_multiple_questions_and_multi_select_flag() {
+        let line = r#"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"Which targets?\",\"options\":[\"Web\",\"Desktop\",\"Mobile\"],\"is_multi_select\":true},{\"question\":\"Preferred theme?\",\"options\":[\"Dark\",\"Light\"]}]"}}]}"#;
+        let (_, msg, needs_reply, is_final, choices, questions) =
+            extract_latest_from_jsonl(line, "Antigravity");
+        assert!(needs_reply);
+        assert!(is_final);
+        assert!(msg.contains("1. Which targets?"));
+        assert!(msg.contains("2. Preferred theme?"));
+        assert_eq!(choices, vec!["Web", "Desktop", "Mobile"]);
+        assert_eq!(questions.len(), 2);
+        assert!(questions[0].multi_select);
+        assert_eq!(questions[0].options, vec!["Web", "Desktop", "Mobile"]);
+        assert!(!questions[1].multi_select);
+        assert_eq!(questions[1].options, vec!["Dark", "Light"]);
     }
 
     #[test]

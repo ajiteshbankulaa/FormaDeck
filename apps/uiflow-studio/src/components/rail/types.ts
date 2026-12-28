@@ -1,4 +1,4 @@
-import type { CustomSessionSource, QuickCommandTarget } from "../../lib/daemon";
+import type { CustomSessionSource, QuickCommandTarget, StructuredQuestion } from "../../lib/daemon";
 import type { Policy, statusLabel } from "../../lib/control";
 
 export interface LiveQuestion {
@@ -31,6 +31,8 @@ export interface ChatThread {
   seen?: boolean;
   detail?: string;
   session?: string;
+  pastSessions?: string[];
+  pendingQuestions?: StructuredQuestion[];
   cwd?: string;
   id: string;
   title: string;
