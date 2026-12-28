@@ -12,7 +12,6 @@ import {
   answerSwarmQuestion,
   commitGitAll,
   connectRepoMcp,
-  createAntigravityConversation,
   createGitWorktree,
   discoverAgents,
   discoverModels,
@@ -49,6 +48,7 @@ import {
   sendRemoteEscalation,
   setPopoutAlwaysOnTop,
   setSwarmMode,
+  streamAntigravityConversation,
   updateRailConfig,
   verifySwarmTask,
   type AgentAdapterInfo,
@@ -950,29 +950,28 @@ export function CommandRail({
         finalState = res.result.ok ? "complete" : "failure";
         update({ text: res.result.stdout || res.result.stderr || "(no output)", ok: res.result.ok });
       } else if (target === "antigravity") {
-        const res = await createAntigravityConversation(
+        await streamAntigravityConversation(
           root,
           text.slice(0, 56),
           chatModel !== "auto" ? chatModel : undefined,
           thinkingLevel !== "auto" ? thinkingLevel : undefined,
           text || "Analyze the attached image(s).",
-        );
-        if (!res.ok) throw new Error(res.error);
-        const conv = res.data.conversation as Record<string, unknown> | undefined;
-        const convId = typeof conv?.id === "string" ? conv.id : undefined;
-        const launchedCli = res.data.launchedCli === true;
-        finalState = "complete";
-        update(
-          {
-            text: launchedCli
-              ? String(res.data.message || "Launched Antigravity CLI (agy) in terminal.")
-              : convId
-                ? `Created Antigravity conversation (${convId.slice(0, 8)}) — running in Antigravity Projects.`
-                : "Created conversation in Antigravity.",
-            ok: true,
+          effective.timeout,
+          (event) => {
+            if (event.session) sessionId = event.session;
+            if (event.delta) output += event.delta;
+            update(
+              {
+                text: output,
+                ...(event.tokens != null && { tokens: event.tokens }),
+              },
+              event.session,
+              event.status,
+            );
           },
-          convId,
         );
+        finalState = outcome(true, output, false);
+        update({ ok: true });
       } else if (adapters.some((a) => a.id === target && a.mode === "interactive")) {
         if (text) {
           try {

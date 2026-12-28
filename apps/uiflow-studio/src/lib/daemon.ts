@@ -1127,6 +1127,32 @@ export async function launchInteractiveAgent(
   }
 }
 
+export async function streamAntigravityConversation(
+  projectPath: string | undefined,
+  title: string | undefined,
+  model: string | undefined,
+  thinking: string | undefined,
+  prompt: string,
+  timeoutSecs: number,
+  onEvent: (event: { delta?: string; session?: string; status?: string; tokens?: number }) => void,
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Desktop app required for Antigravity.");
+  }
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
+  const channel = new Channel<{ delta?: string; session?: string; status?: string; tokens?: number }>();
+  channel.onmessage = onEvent;
+  await invoke("uiflow_antigravity_stream_conversation", {
+    projectPath: projectPath ?? null,
+    title: title ?? null,
+    model: model ?? null,
+    thinking: thinking ?? null,
+    prompt,
+    timeoutSecs,
+    channel,
+  });
+}
+
 export async function createAntigravityConversation(
   projectPath: string | undefined,
   title: string | undefined,

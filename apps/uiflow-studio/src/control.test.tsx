@@ -121,4 +121,8 @@ it("never routes an error or non-resumable answer as a question", () => {
   expect(outcome(true, "Done.\n```ts\nconst x = a ? b : c;\n```\nAll tests passed.", true)).toBe("complete");
   expect(outcome(true, "I'm online and ready! How can I help you with **UIFlow**?", true)).toBe("complete");
   expect(outcome(true, "Done! Let me know if you need anything else?", true)).toBe("complete");
+  expect(outcome(true, "Updated config. Does that make sense?", true)).toBe("complete");
+  expect(outcome(true, "See https://example.com/search?q=test for details.", true)).toBe("complete");
+  expect(outcome(true, "Check `const ok = flag ? true : false` in App.tsx.", true)).toBe("complete");
+  expect(outcome(true, "Should I drop the legacy table?", true)).toBe("question");
 });

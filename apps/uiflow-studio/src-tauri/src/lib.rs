@@ -503,6 +503,32 @@ async fn uiflow_antigravity_create_conversation(
     .map_err(|err| format!("Antigravity task failed: {err}"))?
 }
 
+#[tauri::command]
+async fn uiflow_antigravity_stream_conversation(
+    project_path: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+    prompt: String,
+    timeout_secs: Option<u64>,
+    channel: tauri::ipc::Channel<Value>,
+) -> Result<(), String> {
+    let timeout = timeout_secs.unwrap_or(180);
+    tauri::async_runtime::spawn_blocking(move || {
+        adapters::antigravity_stream_conversation(
+            project_path,
+            title,
+            model,
+            thinking,
+            prompt,
+            timeout,
+            channel,
+        )
+    })
+    .await
+    .map_err(|err| format!("Antigravity stream failed: {err}"))?
+}
+
 pub fn run() {
     let bridge_runtime = bridge::BridgeRuntime::default();
     let setup_runtime = bridge_runtime.clone();
@@ -585,6 +611,7 @@ pub fn run() {
             uiflow_remove_custom_agent,
             uiflow_launch_interactive_agent,
             uiflow_antigravity_create_conversation,
+            uiflow_antigravity_stream_conversation,
         ])
         .on_window_event(|window, event| {
             if window.label() == overlays::MAIN_LABEL {

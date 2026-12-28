@@ -46,39 +46,51 @@ const NON_BLOCKING_GREETINGS = [
   "how can i help",
   "what can i help",
   "how may i help",
-  "anything else i can",
-  "anything else you",
+  "what can i do for you",
+  "anything else",
   "what would you like to work on",
   "what should we work on",
-  "let me know if you need",
-  "let me know if there",
-  "let me know if you'd like",
+  "let me know if",
   "feel free to",
   "ready to help",
+  "happy to help",
+  "hope that helps",
+  "does that make sense",
+  "sound good",
+  "looks good",
   "what's next",
   "what would you like to do",
+  "would you like me to explain",
 ];
 
 const QUESTION_PHRASES = [
   "which option",
-  "would you like",
-  "should i",
-  "please confirm",
-  "let me know",
   "choose one",
+  "select one",
+  "please confirm",
+  "before i proceed",
   "waiting for your",
-  "do you want",
+  "do you want me to",
+  "need your input",
+  "should i ",
 ];
 
 function stripCodeFences(text: string): string {
   let out = "";
   let inFence = false;
   for (const line of text.split(/\r?\n/)) {
-    if (line.trimStart().startsWith("```")) {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("```")) {
       inFence = !inFence;
       continue;
     }
-    if (!inFence) out += line + "\n";
+    if (inFence || trimmed.startsWith(">")) continue;
+    const noInline = trimmed.replace(/`[^`]*`/g, "");
+    const noUrls = noInline
+      .split(/\s+/)
+      .filter((tok) => !/^(?:https?:\/\/|\S+:\/\/)/i.test(tok))
+      .join(" ");
+    if (noUrls) out += noUrls + "\n";
   }
   return out;
 }
@@ -94,7 +106,8 @@ export function looksLikeQuestion(text: string): boolean {
   for (const line of tail) {
     const lower = line.toLowerCase();
     if (NON_BLOCKING_GREETINGS.some((phrase) => lower.includes(phrase))) continue;
-    if (line.includes("?") || line.includes("？")) return true;
+    const endTrimmed = line.replace(/[*_"')\]\s]+$/, "");
+    if (endTrimmed.endsWith("?") || endTrimmed.endsWith("？")) return true;
     if (QUESTION_PHRASES.some((phrase) => lower.includes(phrase))) return true;
   }
   return false;

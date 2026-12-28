@@ -327,6 +327,41 @@ fn resolve_antigravity_model(model: Option<&str>, thinking: Option<&str>) -> Str
     }
 }
 
+fn antigravity_rpc(addr: &str, csrf: &str, method: &str, body_obj: &Value) -> Result<Value, String> {
+    let body = serde_json::to_string(body_obj).map_err(|e| e.to_string())?;
+    let mut stream = TcpStream::connect(addr)
+        .map_err(|e| format!("Could not connect to Antigravity server at {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let req = format!(
+        "POST /product.v1.ConversationService/{method} HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Content-Type: application/json\r\n\
+         Connect-Protocol-Version: 1\r\n\
+         x-antigravity-csrf-token: {csrf}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Failed sending request to Antigravity: {e}"))?;
+    let mut resp = String::new();
+    stream
+        .read_to_string(&mut resp)
+        .map_err(|e| format!("Failed reading Antigravity response: {e}"))?;
+    let (head, resp_body) = resp
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response from Antigravity.".to_string())?;
+    let status_ok = head.lines().next().is_some_and(|l| l.contains(" 200 "));
+    if !status_ok {
+        return Err(format!("Antigravity API rejected request: {}", resp_body.trim()));
+    }
+    serde_json::from_str::<Value>(resp_body)
+        .map_err(|_| "Invalid JSON response from Antigravity.".to_string())
+}
+
 /// Creates a real Antigravity conversation inside the Projects sidebar via the
 /// official documented `ConversationService` Connect HTTP+JSON API when
 /// `ANTIGRAVITY_LS_ADDRESS` & `ANTIGRAVITY_CSRF_TOKEN` are available, or falls
@@ -353,43 +388,191 @@ pub fn antigravity_create_conversation(
         if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
             body_obj["title"] = Value::String(t.trim().chars().take(64).collect());
         }
-        let body = serde_json::to_string(&body_obj).map_err(|e| e.to_string())?;
-        let mut stream = TcpStream::connect(&addr)
-            .map_err(|e| format!("Could not connect to Antigravity server at {addr}: {e}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let req = format!(
-            "POST /product.v1.ConversationService/CreateConversation HTTP/1.1\r\n\
-             Host: {addr}\r\n\
-             Content-Type: application/json\r\n\
-             Connect-Protocol-Version: 1\r\n\
-             x-antigravity-csrf-token: {csrf}\r\n\
-             Content-Length: {}\r\n\
-             Connection: close\r\n\r\n\
-             {body}",
-            body.len()
-        );
-        stream
-            .write_all(req.as_bytes())
-            .map_err(|e| format!("Failed sending request to Antigravity: {e}"))?;
-        let mut resp = String::new();
-        stream
-            .read_to_string(&mut resp)
-            .map_err(|e| format!("Failed reading Antigravity response: {e}"))?;
-        let (head, resp_body) = resp
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| "Malformed HTTP response from Antigravity.".to_string())?;
-        let status_ok = head.lines().next().is_some_and(|l| l.contains(" 200 "));
-        if !status_ok {
-            return Err(format!("Antigravity API rejected request: {}", resp_body.trim()));
-        }
-        return serde_json::from_str::<Value>(resp_body)
-            .map_err(|_| "Invalid JSON response from Antigravity.".to_string());
+        return antigravity_rpc(&addr, &csrf, "CreateConversation", &body_obj);
     }
 
     if has_binary("agy") {
         let msg = launch_interactive_agent("agy".to_string(), project_path, None)?;
         return Ok(json!({ "launchedCli": true, "message": msg }));
+    }
+
+    Err("Antigravity direct creation needs ANTIGRAVITY_LS_ADDRESS + ANTIGRAVITY_CSRF_TOKEN (when launched inside Antigravity) or the `agy` CLI installed on PATH.".to_string())
+}
+
+/// Creates an Antigravity conversation AND streams the live model reply back
+/// over a Tauri `Channel` by tailing its transcript and polling `GetConversation`.
+pub fn antigravity_stream_conversation(
+    project_path: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+    prompt: String,
+    timeout_secs: u64,
+    channel: tauri::ipc::Channel<Value>,
+) -> Result<(), String> {
+    if prompt.trim().is_empty() {
+        return Err("Prompt cannot be empty.".to_string());
+    }
+    if let Some((addr, csrf, env_project)) = antigravity_api_env() {
+        let model_id = resolve_antigravity_model(model.as_deref(), thinking.as_deref());
+        let mut body_obj = json!({
+            "model": model_id,
+            "prompt": [{ "text": prompt.trim() }],
+        });
+        if let Some(pid) = env_project {
+            body_obj["projectId"] = Value::String(pid);
+        }
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            body_obj["title"] = Value::String(t.trim().chars().take(64).collect());
+        }
+        let created = antigravity_rpc(&addr, &csrf, "CreateConversation", &body_obj)?;
+        let conv_id = created
+            .pointer("/conversation/id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if conv_id.is_empty() {
+            let _ = channel.send(json!({ "delta": "Created Antigravity conversation." }));
+            return Ok(());
+        }
+        let _ = channel.send(json!({
+            "session": conv_id,
+            "status": "Running in Antigravity…"
+        }));
+
+        let transcript = user_home_dir().map(|h| {
+            h.join(".gemini")
+                .join("antigravity")
+                .join("brain")
+                .join(&conv_id)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl")
+        });
+
+        let start = std::time::Instant::now();
+        let max_wait = Duration::from_secs(timeout_secs.clamp(15, 300));
+        let mut last_step_index: i64 = -1;
+        let mut got_answer = false;
+        let mut last_idle_check = std::time::Instant::now() - Duration::from_secs(2);
+
+        while start.elapsed() < max_wait {
+            if let Some(ref path) = transcript {
+                if let Ok(raw) = fs::read_to_string(path) {
+                    for line in raw.lines() {
+                        let trimmed = line.trim();
+                        if !trimmed.starts_with('{') {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                            continue;
+                        };
+                        let step_idx = val.get("step_index").and_then(Value::as_i64).unwrap_or(-1);
+                        if step_idx <= last_step_index {
+                            continue;
+                        }
+                        let source = val.get("source").and_then(Value::as_str).unwrap_or("");
+                        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                        if source == "MODEL" || kind == "PLANNER_RESPONSE" {
+                            last_step_index = step_idx;
+                            if let Some((q_text, opts)) = crate::sessions::extract_structured_question(&val) {
+                                let formatted = if opts.is_empty() {
+                                    q_text
+                                } else {
+                                    format!(
+                                        "{q_text}\n\n{}",
+                                        opts.iter().map(|o| format!("- {o}")).collect::<Vec<_>>().join("\n")
+                                    )
+                                };
+                                let delta = if got_answer {
+                                    format!("\n\n{formatted}")
+                                } else {
+                                    formatted
+                                };
+                                let _ = channel.send(json!({ "delta": delta, "session": conv_id }));
+                                return Ok(());
+                            }
+                            if let Some(content) = val
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let delta = if got_answer {
+                                    format!("\n\n{content}")
+                                } else {
+                                    content.to_string()
+                                };
+                                let tokens = val.get("output_tokens").and_then(Value::as_u64);
+                                let mut ev = json!({ "delta": delta, "session": conv_id });
+                                if let Some(tok) = tokens {
+                                    ev["tokens"] = json!(tok);
+                                }
+                                let _ = channel.send(ev);
+                                got_answer = true;
+                            } else if let Some(first_tool) = val
+                                .get("tool_calls")
+                                .and_then(Value::as_array)
+                                .and_then(|a| a.first())
+                                .and_then(|t| t.get("name"))
+                                .and_then(Value::as_str)
+                            {
+                                let _ = channel.send(json!({
+                                    "session": conv_id,
+                                    "status": format!("Running {first_tool}…")
+                                }));
+                            }
+                        } else {
+                            last_step_index = step_idx;
+                        }
+                    }
+                }
+            }
+
+            if last_idle_check.elapsed() >= Duration::from_secs(1) {
+                last_idle_check = std::time::Instant::now();
+                if let Ok(info) = antigravity_rpc(
+                    &addr,
+                    &csrf,
+                    "GetConversation",
+                    &json!({ "conversationId": conv_id }),
+                ) {
+                    let run_state = info
+                        .pointer("/state/runState")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if run_state == "RUN_STATE_IDLE" {
+                        if got_answer {
+                            return Ok(());
+                        }
+                        if start.elapsed() >= Duration::from_secs(3) {
+                            let summary = info
+                                .pointer("/state/summary")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Completed in Antigravity.");
+                            let _ = channel.send(json!({ "delta": summary, "session": conv_id }));
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(350));
+        }
+
+        if !got_answer {
+            let short = &conv_id[..conv_id.len().min(8)];
+            let _ = channel.send(json!({
+                "delta": format!("Antigravity conversation ({short}) is still running in Antigravity."),
+                "session": conv_id
+            }));
+        }
+        return Ok(());
+    }
+
+    if has_binary("agy") {
+        let msg = launch_interactive_agent("agy".to_string(), project_path, None)?;
+        let _ = channel.send(json!({ "delta": msg }));
+        return Ok(());
     }
 
     Err("Antigravity direct creation needs ANTIGRAVITY_LS_ADDRESS + ANTIGRAVITY_CSRF_TOKEN (when launched inside Antigravity) or the `agy` CLI installed on PATH.".to_string())

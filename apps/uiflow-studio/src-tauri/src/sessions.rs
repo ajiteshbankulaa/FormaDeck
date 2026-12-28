@@ -188,10 +188,48 @@ fn strip_code_fences(text: &str) -> String {
     out
 }
 
-/// Detect whether an assistant message is genuinely asking the user a question
-/// or awaiting input — strips fenced code blocks so `?` inside code never false-triggers.
+fn strip_noise_for_question_check(text: &str) -> String {
+    let no_fences = strip_code_fences(text);
+    let mut out = String::with_capacity(no_fences.len());
+    for line in no_fences.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('>') {
+            continue;
+        }
+        // Strip inline code spans (`...`)
+        let mut in_code = false;
+        let mut cleaned = String::with_capacity(trimmed.len());
+        for ch in trimmed.chars() {
+            if ch == '`' {
+                in_code = !in_code;
+                continue;
+            }
+            if !in_code {
+                cleaned.push(ch);
+            }
+        }
+        // Strip URLs (so query strings like `?foo=bar` never false-trigger)
+        let without_urls = cleaned
+            .split_whitespace()
+            .filter(|tok| {
+                let l = tok.to_ascii_lowercase();
+                !(l.starts_with("http://") || l.starts_with("https://") || l.contains("://"))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !without_urls.is_empty() {
+            out.push_str(&without_urls);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Tier 2 high-precision question detection across ALL agents:
+/// ignores code blocks, inline code, URLs, blockquotes, polite greetings,
+/// open-ended offers, and rhetorical closings.
 pub fn looks_like_question(text: &str) -> bool {
-    let cleaned = strip_code_fences(text);
+    let cleaned = strip_noise_for_question_check(text);
     let tail: Vec<&str> = cleaned
         .lines()
         .map(str::trim)
@@ -206,37 +244,43 @@ pub fn looks_like_question(text: &str) -> bool {
         "how can i help",
         "what can i help",
         "how may i help",
-        "anything else i can",
-        "anything else you",
+        "what can i do for you",
+        "anything else",
         "what would you like to work on",
         "what should we work on",
-        "let me know if you need",
-        "let me know if there",
-        "let me know if you'd like",
+        "let me know if",
         "feel free to",
         "ready to help",
+        "happy to help",
+        "hope that helps",
+        "does that make sense",
+        "sound good",
+        "looks good",
         "what's next",
         "what would you like to do",
+        "would you like me to explain",
     ];
-    let phrases = [
+    let blocking_phrases = [
         "which option",
-        "would you like",
-        "should i",
-        "please confirm",
-        "let me know",
         "choose one",
+        "select one",
+        "please confirm",
+        "before i proceed",
         "waiting for your",
-        "do you want",
+        "do you want me to",
+        "need your input",
+        "should i ",
     ];
     for line in tail {
         let lower = line.to_lowercase();
         if non_blocking.iter().any(|g| lower.contains(g)) {
             continue;
         }
-        if line.contains('?') || line.contains('？') {
+        let end_trimmed = line.trim_end_matches(|c: char| matches!(c, '*' | '_' | '"' | '\'' | ')' | ']'));
+        if end_trimmed.ends_with('?') || end_trimmed.ends_with('？') {
             return true;
         }
-        if phrases.iter().any(|p| lower.contains(p)) {
+        if blocking_phrases.iter().any(|p| lower.contains(p)) {
             return true;
         }
     }
@@ -403,39 +447,127 @@ fn content_ends_with_tool_call(val: &Value) -> bool {
     false
 }
 
-fn extract_ask_question_from_tool_calls(val: &Value) -> Option<(String, Vec<String>)> {
-    let calls = val.get("tool_calls")?.as_array()?;
-    for call in calls {
-        if call.get("name").and_then(Value::as_str) != Some("ask_question") {
-            continue;
-        }
-        let raw_questions = call.pointer("/args/questions")?;
+fn extract_options_list(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            item.as_str()
+                .or_else(|| item.get("label").and_then(Value::as_str))
+        })
+        .map(|o| truncate_text(o, 120))
+        .filter(|o| !o.is_empty())
+        .take(6)
+        .collect()
+}
+
+fn parse_question_payload(raw_args: &Value) -> Option<(String, Vec<String>)> {
+    if let Some(raw_questions) = raw_args.get("questions") {
         let parsed: Value = if let Some(s) = raw_questions.as_str() {
             serde_json::from_str(s).ok()?
         } else {
             raw_questions.clone()
         };
-        let arr = parsed.as_array()?;
-        let first = arr.first()?;
-        let question = first
-            .get("question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?
-            .to_string();
-        let options = first
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|opts| {
-                opts.iter()
-                    .filter_map(Value::as_str)
-                    .map(|o| truncate_text(o, 120))
-                    .filter(|o| !o.is_empty())
-                    .take(6)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        return Some((question, options));
+        if let Some(first) = parsed.as_array().and_then(|a| a.first()) {
+            let question = first
+                .get("question")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let options = extract_options_list(first.get("options").or_else(|| first.get("choices")));
+            return Some((question, options));
+        }
+    }
+    let question = raw_args
+        .get("question")
+        .or_else(|| raw_args.get("prompt"))
+        .or_else(|| raw_args.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let options = extract_options_list(raw_args.get("options").or_else(|| raw_args.get("choices")));
+    Some((question, options))
+}
+
+fn is_question_tool_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "ask_question"
+            | "askuserquestion"
+            | "ask_user_question"
+            | "ask_human"
+            | "ask_user"
+            | "request_user_input"
+            | "confirm_action"
+    )
+}
+
+/// Tier 1 structured question extractor across Antigravity, Claude Code, Codex, and MCP tools.
+pub(crate) fn extract_structured_question(val: &Value) -> Option<(String, Vec<String>)> {
+    // 1. Antigravity / generic `tool_calls` array
+    if let Some(calls) = val.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let name = call.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = call.get("args").or_else(|| call.get("arguments")).unwrap_or(&Value::Null);
+            if is_question_tool_name(name) {
+                if let Some(parsed) = parse_question_payload(args) {
+                    return Some(parsed);
+                }
+            }
+            if name == "write_file" {
+                let req_feedback = args
+                    .pointer("/ArtifactMetadata/RequestFeedback")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if req_feedback {
+                    let summary = args
+                        .pointer("/ArtifactMetadata/Summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Plan/artifact ready for your review.");
+                    return Some((
+                        truncate_text(summary, 220),
+                        vec!["Approve & proceed".to_string(), "Request changes".to_string()],
+                    ));
+                }
+            }
+            if name == "notify_user" {
+                let blocked = args
+                    .get("BlockedOnUser")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if blocked {
+                    if let Some(msg) = args.get("Message").and_then(Value::as_str) {
+                        return Some((truncate_text(msg, 220), Vec::new()));
+                    }
+                }
+            }
+        }
+    }
+    // 2. Claude Code / Anthropic `message.content[]` or `content[]` tool_use blocks
+    for ptr in ["/message/content", "/payload/content", "/content"] {
+        if let Some(arr) = val.pointer(ptr).and_then(Value::as_array) {
+            for item in arr {
+                let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if !matches!(kind, "tool_use" | "tool_call" | "function_call") {
+                    continue;
+                }
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                if !is_question_tool_name(name) {
+                    continue;
+                }
+                let input = item
+                    .get("input")
+                    .or_else(|| item.get("args"))
+                    .or_else(|| item.get("arguments"))
+                    .unwrap_or(&Value::Null);
+                if let Some(parsed) = parse_question_payload(input) {
+                    return Some(parsed);
+                }
+            }
+        }
     }
     None
 }
@@ -444,9 +576,10 @@ fn has_non_question_tool_calls(val: &Value) -> bool {
     let Some(calls) = val.get("tool_calls").and_then(Value::as_array) else {
         return false;
     };
-    calls
-        .iter()
-        .any(|c| c.get("name").and_then(Value::as_str) != Some("ask_question"))
+    calls.iter().any(|c| {
+        let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+        !is_question_tool_name(name)
+    })
 }
 
 fn extract_latest_from_jsonl(
@@ -498,7 +631,7 @@ fn extract_latest_from_jsonl(
             || kind == "PLANNER_RESPONSE"
             || source == "MODEL";
         let ask_q = if is_assistant_event {
-            extract_ask_question_from_tool_calls(&val)
+            extract_structured_question(&val)
         } else {
             None
         };
@@ -1290,7 +1423,7 @@ mod tests {
         assert!(looks_like_question(
             "Which option do you prefer?\n1. Keep monolith\n2. Split tabs"
         ));
-        assert!(looks_like_question("Done updating config. Let me know how it looks."));
+        assert!(!looks_like_question("Done updating config. Let me know how it looks."));
         assert!(looks_like_question("Should I push these commits now"));
         assert!(!looks_like_question(
             "Updated helper:\n```ts\nconst x = flag ? 1 : 2;\n```\nAll tests passed."
@@ -1528,9 +1661,30 @@ mod tests {
         assert!(!looks_like_question(
             "All set. What would you like to work on next?"
         ));
+        assert!(!looks_like_question(
+            "Updated config. Does that make sense?"
+        ));
+        assert!(!looks_like_question(
+            "Sound good?"
+        ));
+        assert!(!looks_like_question(
+            "See https://example.com/search?q=test for details."
+        ));
+        assert!(!looks_like_question(
+            "Check `const ok = flag ? true : false` in App.tsx."
+        ));
         assert!(looks_like_question(
             "Should I migrate the database or keep SQLite?"
         ));
+    }
+
+    #[test]
+    fn detects_claude_code_ask_user_question_tool_use() {
+        let line = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}]}}"#;
+        let (_, msg, needs_reply, _, choices) = extract_latest_from_jsonl(line, "Claude Code");
+        assert!(needs_reply);
+        assert!(msg.contains("Which database?"));
+        assert_eq!(choices, vec!["Postgres", "SQLite"]);
     }
 
     #[test]
