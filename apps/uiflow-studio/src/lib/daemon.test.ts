@@ -1,3 +1,4 @@
+import { mapPendingList } from "../components/CommandRail";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -47,12 +48,27 @@ describe("tauri bridge adapter", () => {
     expect(snapshot.error).toBe("GET /v1/escalations/pending failed with HTTP 401");
 
     invokeMock.mockResolvedValueOnce({ resolved: true });
-    const okResult = await resolveEscalationViaDaemon("esc-2", false, "   ");
+    const okResult = await resolveEscalationViaDaemon("daemon", "esc-2", false, "   ");
     expect(okResult).toEqual({ ok: true });
     expect(invokeMock).toHaveBeenLastCalledWith("uiflow_resolve_escalation", {
+      source: "daemon",
       requestId: "esc-2",
       approved: false,
       note: null,
+    });
+  });
+
+  it("keeps equal IDs distinct and never retries an expired decision on the other broker", async () => {
+    const raw = [{request: {request_id: "same", action: "edit"}}];
+    const [local] = mapPendingList(raw, "embedded");
+    const [remote] = mapPendingList(raw, "daemon");
+    expect(local!.key).not.toEqual(remote!.key);
+    invokeMock.mockRejectedValueOnce("Request expired");
+    const result = await resolveEscalationViaDaemon(local!.source, local!.id, true, "proceed");
+    expect(result).toEqual({ok:false,error:"Request expired"});
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith("uiflow_resolve_escalation", {
+      requestId: "same", source: "embedded", approved: true, note: "proceed"
     });
   });
 

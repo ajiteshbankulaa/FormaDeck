@@ -1,0 +1,14 @@
+{
+  "name": "@formadeck/billing-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Commercial Stripe Checkout, Customer Portal, and Webhook license-minting service for FormaDeck Open-Core.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

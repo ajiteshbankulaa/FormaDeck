@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandRail } from "./components/CommandRail";
-import { Icon } from "./components/icons";
-import { fetchLiveActivity, getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+
+import { getRailConfig, setRailExpanded, updateRailConfig } from "./lib/daemon";
+import { isTauriRuntime } from "./lib/daemon";
 import { cn } from "./lib/format";
 import {
   loadRailPreferences,
@@ -12,11 +13,20 @@ import {
 
 export function App() {
   const [prefs, setPrefs] = useState<RailPreferences>(() => loadRailPreferences());
-  const [expanded, setExpanded] = useState(false);
+  const [stage, setStage] = useState<"collapsed" | "closing" | "expanded">("collapsed");
+  const expanded = stage === "expanded";
   const [pinned, setPinned] = useState(false);
-  const [activeTab, setActiveTab] = useState<RailTabId>("projects");
-  const [hasAlerts, setHasAlerts] = useState(false);
-  const [hasWork, setHasWork] = useState(false);
+  const [activeTab, setActiveTab] = useState<RailTabId>("tasks");
+  const [attention, setAttention] = useState({
+    waiting: 0,
+    approvals: 0,
+    questions: 0,
+    handoffs: 0,
+    running: 0,
+    failed: 0,
+  });
+  const count = attention.waiting + attention.failed;
+  const hasAlerts = count > 0;
   const leaveTimer = useRef<number | null>(null);
 
   const { config } = prefs;
@@ -37,22 +47,6 @@ export function App() {
     })();
   }, []);
 
-  // Poll tiny status dot state while collapsed.
-  useEffect(() => {
-    const poll = async () => {
-      const live = await fetchLiveActivity();
-      if (!live) return;
-      setHasAlerts(live.pendingEscalations.length > 0);
-      setHasWork(
-        live.terminalTasks.length > 0 ||
-          live.agentSessions.some((s) => s.status === "active"),
-      );
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   const clearLeaveTimer = () => {
     if (leaveTimer.current !== null) {
       window.clearTimeout(leaveTimer.current);
@@ -60,48 +54,91 @@ export function App() {
     }
   };
 
+  useEffect(() => () => clearLeaveTimer(), []);
+
   const openRail = useCallback((tab?: RailTabId) => {
     clearLeaveTimer();
     if (tab) setActiveTab(tab);
-    setExpanded(true);
+    setStage("expanded");
     void setRailExpanded(true);
   }, []);
 
   const closeRail = useCallback(() => {
     clearLeaveTimer();
-    setExpanded(false);
+    setStage("closing");
     setPinned(false);
-    void setRailExpanded(false);
+    leaveTimer.current = window.setTimeout(() => {
+      setStage("collapsed");
+      void setRailExpanded(false);
+    }, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 150);
   }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(async ({listen}) => {
+      const off = await listen("formadeck:summon", () => {
+        if (disposed) return;
+        openRail();
+        window.dispatchEvent(new Event("fd:summon"));
+      });
+      if (disposed) off();
+      else unlisten = off;
+    });
+    return () => {disposed = true; unlisten?.();};
+  }, [openRail]);
 
   const handlePrefsChange = (next: RailPreferences) => {
     setPrefs(next);
     saveRailPreferences(next);
   };
 
-  const isLight = config.theme === "paper";
-  const isGlass = config.theme === "glass";
   const isLeft = config.side === "left";
 
-  const handleSurface = isLight
-    ? "bg-[#f6f4ef]/95 text-[#1e211d] border-[#dad4c8]"
-    : isGlass
-      ? "bg-[#0d1220]/80 text-[#e9effa] border-white/15 backdrop-blur-2xl"
-      : "bg-[#0c0f15]/95 text-[#e6edf3] border-white/[0.09]";
+  const signal = attention.failed
+    ? "failure"
+    : hasAlerts
+      ? "decision"
+      : attention.running
+        ? "working"
+        : "idle";
+  const action = attention.failed
+    ? "failure"
+    : attention.approvals
+      ? "approval"
+      : attention.questions
+        ? "question"
+        : attention.handoffs
+          ? "handoff"
+          : attention.running
+            ? "working"
+            : "idle";
 
-  const statusDot = hasAlerts
-    ? "bg-[#f5b955] animate-pulse"
-    : hasWork
-      ? "bg-[#4ade80]"
-      : isLight
-        ? "bg-[#8d9489]"
-        : "bg-[#4b5568]";
+  const hints: string[] = [];
+  if (attention.failed) hints.push(`Fix ${attention.failed} failed task${attention.failed === 1 ? "" : "s"}`);
+  if (attention.approvals) hints.push(`Approve ${attention.approvals} permission${attention.approvals === 1 ? "" : "s"}`);
+  if (attention.questions) hints.push(`Reply to ${attention.questions} question${attention.questions === 1 ? "" : "s"}`);
+  if (attention.handoffs) hints.push(`Review ${attention.handoffs} ready handoff${attention.handoffs === 1 ? "" : "s"}`);
+  if (attention.running) hints.push(`${attention.running} agent${attention.running === 1 ? "" : "s"} running`);
+  const summary = hints.length > 0 ? hints.join(" · ") : "All clear · hover to open";
+
+  const secondaryDots: Array<{ key: string; color: string }> = [];
+  if (attention.failed && action !== "failure") secondaryDots.push({ key: "failure", color: "#ff6b7a" });
+  if (attention.approvals && action !== "approval") secondaryDots.push({ key: "approval", color: "#fbbf24" });
+  if (attention.questions && action !== "question") secondaryDots.push({ key: "question", color: "#38bdf8" });
+  if (attention.handoffs && action !== "handoff") secondaryDots.push({ key: "handoff", color: "#34d399" });
+  if (attention.running && action !== "working") secondaryDots.push({ key: "working", color: "#a78bfa" });
 
   const handleEl = (
     <button
       type="button"
       data-testid="edge-handle"
-      aria-label={expanded ? "Collapse FormaDeck" : "Open FormaDeck"}
+      data-signal={signal}
+      data-action={action}
+      title={summary}
+      aria-description={summary}
+      aria-label={expanded && pinned ? "Collapse FormaDeck" : "Open FormaDeck"}
       onClick={() => {
         if (expanded && pinned) {
           closeRail();
@@ -112,37 +149,58 @@ export function App() {
       }}
       className={cn(
         "flex shrink-0 flex-col items-center justify-center border transition-colors",
-        handleSurface,
         isLeft ? "rounded-r-md border-l-0" : "rounded-l-md border-r-0",
-        config.handleStyle === "strip" ? "h-[168px] w-[34px] gap-3 py-3" : "h-[96px] w-[16px] gap-2",
+        "edge min-h-[68px] py-2 gap-1.5",
+        config.handleStyle === "strip" ? "w-[36px] min-h-[104px]" : "w-[18px]",
       )}
     >
       {config.handleStyle === "strip" ? (
         <>
-          <Icon
-            name={
-              expanded
-                ? isLeft
-                  ? "chevronLeft"
-                  : "chevronRight"
-                : isLeft
-                  ? "chevronRight"
-                  : "chevronLeft"
-            }
-            className="h-3 w-3 opacity-60"
-          />
-          <Icon name="folder" className="h-3.5 w-3.5 opacity-80" />
-          <Icon name="chat" className="h-3.5 w-3.5 opacity-80" />
-          <span className="relative">
-            <Icon name="terminal" className="h-3.5 w-3.5 opacity-80" />
-            {hasAlerts ? <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-[#f5b955]" /> : null}
+          <span className="strip-mini-mark" aria-hidden="true" />
+          <span className="signal-shape" aria-hidden="true">
+            {action === "question" ? "?" : null}
           </span>
-          <Icon name="cloud" className="h-3.5 w-3.5 opacity-75" />
+          {hasAlerts ? <b className="signal-count">{count > 9 ? "9+" : count}</b> : null}
+          <span className="signal-dots" aria-hidden="true">
+            <span
+              style={{
+                background: attention.failed
+                  ? "var(--fd-err)"
+                  : hasAlerts
+                    ? "var(--fd-info)"
+                    : "var(--fd-muted)",
+                opacity: attention.failed || hasAlerts ? 1 : 0.45,
+              }}
+            />
+            <span
+              style={{
+                background: attention.running ? "var(--fd-working)" : "var(--fd-muted)",
+                opacity: attention.running ? 1 : 0.4,
+              }}
+            />
+            <span
+              style={{
+                background: attention.handoffs ? "var(--fd-ok)" : "var(--fd-muted)",
+                opacity: attention.handoffs ? 1 : 0.35,
+              }}
+            />
+          </span>
+          <span className="grip" />
         </>
       ) : (
         <>
-          <span className={cn("h-7 w-[2px] rounded-full opacity-55", isLight ? "bg-[#4e7c59]" : "bg-[#9aa3b2]")} />
-          <span className={cn("h-1.5 w-1.5 rounded-full", statusDot)} />
+          {hasAlerts ? <b className="signal-count">{count > 9 ? "9+" : count}</b> : null}
+          <span className="signal-shape" aria-hidden="true">
+            {action === "question" ? "?" : null}
+          </span>
+          <span className="grip" />
+          {secondaryDots.length > 0 ? (
+            <span className="signal-dots" aria-hidden="true">
+              {secondaryDots.slice(0, 3).map((d) => (
+                <span key={d.key} style={{ background: d.color }} />
+              ))}
+            </span>
+          ) : null}
         </>
       )}
     </button>
@@ -151,28 +209,34 @@ export function App() {
   return (
     <div
       className={cn(
-        "flex h-screen w-screen items-center bg-transparent",
-        isLeft ? "flex-row-reverse justify-end" : "flex-row justify-end",
+        "flex h-screen w-fit items-center bg-transparent",
+        isLeft ? "flex-row-reverse" : "ml-auto",
       )}
+      onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented) closeRail(); }}
       onMouseEnter={() => {
         clearLeaveTimer();
-        if (config.trigger === "hover" && !expanded) {
-          openRail();
+        if (stage === "closing") openRail();
+        else if (config.trigger === "hover" && !expanded) {
+          leaveTimer.current = window.setTimeout(() => openRail(), 100);
         }
       }}
       onMouseLeave={() => {
-        if (config.trigger === "hover" && !pinned && expanded) {
-          leaveTimer.current = window.setTimeout(() => {
-            setExpanded(false);
-            void setRailExpanded(false);
-          }, 240);
+        if (stage === "collapsed") clearLeaveTimer();
+        if (!pinned && expanded) {
+          leaveTimer.current = window.setTimeout(closeRail, 220);
         }
       }}
     >
       {handleEl}
-      {expanded ? (
+
         <CommandRail
           mode="rail"
+          onAttention={setAttention}
+          onAutoExpand={() => {
+            if (prefs.autoExpandOnQuestion && stage !== "expanded") openRail();
+          }}
+          hidden={stage === "collapsed"}
+          className={stage + (isLeft ? " from-left" : " from-right")}
           prefs={prefs}
           onPrefsChange={handlePrefsChange}
           initialTab={activeTab}
@@ -180,7 +244,6 @@ export function App() {
           onTogglePin={() => setPinned((p) => !p)}
           onClose={closeRail}
         />
-      ) : null}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 # FormaDeck
 
+[Desktop quickstart, architecture and billing sandbox](STUDIO.md) · [Product strategy](PRODUCT-STRATEGY.md)
+
 Unified workspace theming (`L1_THEME`), Avatar Model Hub companion overlays, declarative agent workflows (`L2_WORKFLOW` / opt-in `L3_SHIM`), and Ed25519-signed HOOTL governance.
 
 > Internal Rust crates and the Studio app use the `uiflow-*` namespace (`crates/uiflow-*`, `apps/uiflow-studio`). See [CONTRACTS.md](CONTRACTS.md) for schema contracts, core traits, and verification commands.
@@ -36,4 +38,4 @@ npm run build
 
 ## License
 
-Apache-2.0
+Existing code remains under [Apache-2.0](LICENSES/Apache-2.0.txt). New files explicitly marked SPDX-License-Identifier: MPL-2.0 are covered by [MPL-2.0](LICENSES/MPL-2.0.txt). When redistributing binaries, make the corresponding MPL source and any modifications available under MPL-2.0. Third-party material retains its own terms.

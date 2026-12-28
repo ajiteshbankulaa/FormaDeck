@@ -247,15 +247,20 @@ pub struct LiveActivitySnapshot {
     pub checked_at: String,
 }
 
-fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+pub(crate) fn find_binary_on_path_in_dirs(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat", ".ps1"]
+        &[".exe", ".cmd", ".bat", ".ps1"]
     } else {
         &[""]
     };
-    for dir in std::env::split_paths(&path_var) {
+    for dir in dirs {
         for name in names {
+            if cfg!(windows) && name.contains('.') {
+                let exact = dir.join(name);
+                if exact.is_file() {
+                    return Some(exact);
+                }
+            }
             for ext in exts {
                 let candidate = dir.join(format!("{name}{ext}"));
                 if candidate.is_file() {
@@ -267,7 +272,13 @@ fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn silent_command(program: &str) -> Command {
+pub(crate) fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    find_binary_on_path_in_dirs(&dirs, names)
+}
+
+pub(crate) fn silent_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -300,7 +311,7 @@ fn default_repo_root() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok().map(strip_windows_verbatim))
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .filter(|v| !v.is_empty())
@@ -329,52 +340,7 @@ fn read_file_tail(path: &Path, max_bytes: u64) -> Option<String> {
 }
 
 fn detect_running_process_names() -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    #[cfg(windows)]
-    let output = silent_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output();
-    #[cfg(not(windows))]
-    let output = silent_command("ps").args(["-e", "-o", "comm="]).output();
-
-    let Ok(out) = output else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    let watch = [
-        ("antigravity", "Antigravity"),
-        ("code.exe", "VS Code"),
-        ("code", "VS Code"),
-        ("cursor", "Cursor"),
-        ("windsurf", "Windsurf"),
-        ("zed", "Zed"),
-        ("nvim", "Neovim"),
-        ("windowsterminal", "Windows Terminal"),
-        ("wt.exe", "Windows Terminal"),
-        ("claude", "Claude Code"),
-        ("codex", "Codex"),
-        ("openai.codex", "Codex"),
-        ("gemini", "Gemini CLI"),
-        ("opencode", "OpenCode"),
-        ("freebuff", "Freebuff"),
-        ("docker desktop", "Docker"),
-        ("dockerd", "Docker"),
-        ("com.docker.backend", "Docker"),
-        ("lazygit", "lazygit"),
-    ];
-    for line in text.lines() {
-        let first = if cfg!(windows) {
-            line.split(',').next().unwrap_or("").trim_matches('"')
-        } else {
-            line.trim()
-        };
-        for (needle, label) in watch {
-            if first == needle || (needle.len() >= 5 && first.contains(needle)) {
-                found.insert(label.to_string());
-            }
-        }
-    }
-    found
+    crate::connections::processes(&[]).into_iter().collect()
 }
 
 fn query_docker_containers() -> Vec<DockerContainerInfo> {
@@ -479,7 +445,7 @@ fn scan_antigravity_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSessi
             let summary = read_file_tail(&transcript, 16 * 1024)
                 .and_then(|tail| extract_latest_summary_from_jsonl(&tail, "Antigravity"))
                 .unwrap_or_else(|| "Session active".to_string());
-            let status = if secs_ago <= 90 { "active" } else { "idle" }.to_string();
+            let status = if secs_ago <= 15 { "active" } else { "idle" }.to_string();
             LiveAgentSession {
                 source: "Antigravity".to_string(),
                 session_id: id.chars().take(8).collect(),
@@ -535,7 +501,7 @@ fn scan_codex_sessions(home: &Path, now: SystemTime) -> Vec<LiveAgentSession> {
                 .chars()
                 .rev()
                 .collect();
-            let status = if secs_ago <= 120 { "active" } else { "idle" }.to_string();
+            let status = if secs_ago <= 15 { "active" } else { "idle" }.to_string();
             LiveAgentSession {
                 source: "Codex".to_string(),
                 session_id: name,
@@ -706,6 +672,121 @@ fn discover_projects_in(roots: &[PathBuf], current_root: Option<&Path>) -> Vec<P
         }
     }
     projects
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScriptInfo {
+    pub name: String,
+    pub command: String,
+    /// `"server"` | `"check"`
+    pub kind: String,
+}
+
+/// Auto-detect up to 4 safe runnable scripts (`package.json` / `Cargo.toml`) for the active repo.
+pub fn detect_project_scripts(repo_root: Option<String>) -> Vec<ProjectScriptInfo> {
+    let root = repo_root
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(default_repo_root);
+    let Some(dir) = root else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let pkg_path = dir.join("package.json");
+    if pkg_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pkg_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(scripts) = val.get("scripts").and_then(Value::as_object) {
+                    let priority = ["dev", "start", "serve", "preview", "test", "build", "lint", "typecheck"];
+                    for name in priority {
+                        if scripts.contains_key(name) {
+                            let kind = if matches!(name, "dev" | "start" | "serve" | "preview") {
+                                "server"
+                            } else {
+                                "check"
+                            };
+                            out.push(ProjectScriptInfo {
+                                name: name.to_string(),
+                                command: format!("npm run {name}"),
+                                kind: kind.to_string(),
+                            });
+                            if out.len() >= 4 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if dir.join("Cargo.toml").is_file() && out.len() < 4 {
+        for (name, command, kind) in [
+            ("test", "cargo test", "check"),
+            ("check", "cargo check", "check"),
+            ("run", "cargo run", "server"),
+        ] {
+            if !out.iter().any(|s| s.name == name) {
+                out.push(ProjectScriptInfo {
+                    name: name.to_string(),
+                    command: command.to_string(),
+                    kind: kind.to_string(),
+                });
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Launch a validated auto-detected project script inside a terminal window.
+pub fn launch_project_script_terminal(
+    repo_root: String,
+    script_name: String,
+) -> Result<String, String> {
+    let dir = PathBuf::from(repo_root.trim());
+    if repo_root.trim().is_empty() || !dir.is_dir() {
+        return Err("Select a valid project folder first.".to_string());
+    }
+    let scripts = detect_project_scripts(Some(repo_root.clone()));
+    let Some(script) = scripts.into_iter().find(|s| s.name == script_name) else {
+        return Err(format!("Script '{script_name}' was not detected in this project."));
+    };
+    #[cfg(windows)]
+    {
+        if let Some(wt) = find_binary_on_path(&["wt"]) {
+            let mut cmd = std::process::Command::new(wt);
+            cmd.args(["-d", &dir.display().to_string(), "powershell.exe", "-NoExit", "-NoProfile", "-Command", &script.command]);
+            cmd.spawn().map_err(|e| format!("Failed launching terminal: {e}"))?;
+        } else {
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.current_dir(&dir);
+            cmd.env("FD_SCRIPT_CMD", &script.command);
+            cmd.args(["-NoExit", "-NoProfile", "-Command", "Invoke-Expression $env:FD_SCRIPT_CMD"]);
+            cmd.spawn().map_err(|e| format!("Failed launching PowerShell: {e}"))?;
+        }
+        Ok(format!("Started `{}` in terminal", script.command))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal", &dir.display().to_string()])
+            .spawn()
+            .map_err(|e| format!("Failed opening Terminal: {e}"))?;
+        Ok(format!("Opened Terminal for `{}`", script.command))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("x-terminal-emulator")
+            .current_dir(&dir)
+            .args(["-e", "sh", "-c", &format!("{}; exec sh", script.command)])
+            .spawn()
+            .map_err(|e| format!("Failed opening terminal: {e}"))?;
+        Ok(format!("Started `{}` in terminal", script.command))
+    }
 }
 
 /// Auto-discover local git projects starting with the active workspace.
@@ -924,6 +1005,15 @@ pub fn run_quick_command(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     let mode = target.unwrap_or_else(|| "shell".to_string()).to_lowercase();
+    if mode == "shell" {
+        let repo_policy = crate::governance::get_policy_for_repo(&workdir.display().to_string());
+        if !repo_policy.allow_shell || repo_policy.profile == "review-only" {
+            return Err(format!(
+                "Shell commands blocked by project policy ({}). Update Policy in Projects to allow shell.",
+                repo_policy.profile
+            ));
+        }
+    }
     let mut cmd = match mode.as_str() {
         "codex" => {
             let mut c = silent_command("codex");
@@ -1051,18 +1141,31 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
     #[cfg(windows)]
     {
         let proc_hint = match key.as_str() {
+            "freebuff" => "Freebuff",
+            "github desktop" => "GitHubDesktop",
+            "github copilot" => "Copilot",
+            "gemini cli" => "Gemini",
             "antigravity" => "Antigravity",
             "vs code" | "vscode" | "code" => "Code",
             "windows terminal" | "terminal" | "wt" => "WindowsTerminal",
             "codex" | "codex cli" => "Codex",
             _ => app_name.trim(),
         };
-        let safe = proc_hint.replace('\'', "");
-        let script = format!(
-            "$ws = New-Object -ComObject WScript.Shell; $p = Get-Process -Name '{safe}' -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1; if ($p) {{ [void]$ws.AppActivate($p.Id); 'focused' }} else {{ 'missing' }}"
-        );
+        if proc_hint.is_empty() || proc_hint.len() > 100 ||
+            !proc_hint.chars().all(|c| c.is_alphanumeric() || " _.-".contains(c)) {
+            return Err("Invalid application name.".into());
+        }
+        let script = r#"
+            $ws = New-Object -ComObject WScript.Shell
+            $names = @($env:FD_FOCUS_NAME)
+            if ($env:FD_FOCUS_NAME -eq 'Freebuff') { $names += @('Freebuff-desktop','codebuff','codebuff-desktop') }
+            if ($env:FD_FOCUS_NAME -eq 'Code') { $names += 'Code - Insiders' }
+            $p = Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if ($p -and $ws.AppActivate($p.Id)) { 'focused' } else { 'missing' }
+        "#;
         let out = silent_command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("FD_FOCUS_NAME", proc_hint)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .output()
             .map_err(|err| format!("Focus command failed: {err}"))?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1070,16 +1173,12 @@ pub fn focus_app(app_name: String) -> Result<String, String> {
             let _ = silent_command("wt.exe").spawn();
             return Ok("Launched Windows Terminal.".to_string());
         }
-        Ok(if text == "focused" {
-            format!("Focused {app_name}.")
-        } else {
-            format!("{app_name} window not currently open.")
-        })
+        if text == "focused" { Ok(format!("Focused {app_name}.")) } else { Err(format!("No focusable {app_name} window.")) }
     }
     #[cfg(not(windows))]
     {
         let _ = key;
-        Ok(format!("Window focus is only supported on Windows ({app_name})."))
+        Err(format!("Window focus is only supported on Windows ({app_name})."))
     }
 }
 
@@ -1107,8 +1206,74 @@ fn resolve_repo_root(repo_root: Option<String>) -> Result<PathBuf, String> {
 fn is_dev_port(port: u16) -> bool {
     matches!(
         port,
-        1420 | 5432 | 6379 | 27017 | 3000..=3999 | 4000..=4999 | 5000..=5999 | 8000..=8999 | 9000..=9999
+        1420 | 5173 | 5432 | 6379 | 27017 | 3000..=3999 | 4000..=4999 | 5000..=5999 | 8000..=8999 | 9000..=9999
     )
+}
+
+pub(crate) fn is_allowed_dev_listener(port: u16, pid: u32, process_name: &str) -> bool {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return false;
+    }
+    let lower = process_name.trim().to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let excluded = [
+        "uiflow-studio-tauri",
+        "formadeck",
+        "mdnsresponder",
+        "applemobiledeviceservice",
+        "jhi_service",
+        "customcursor",
+        "antigravity",
+        "svchost",
+        "lsass",
+        "services",
+        "wininit",
+        "spoolsv",
+        "searchhost",
+        "smss",
+        "csrss",
+        "system",
+        "idle",
+        "msedge",
+        "chrome",
+        "firefox",
+        "discord",
+        "slack",
+        "spotify",
+        "onedrive",
+    ];
+    if excluded.contains(&base) || matches!(port, 17777 | 17779) {
+        return false;
+    }
+    let dev_runtimes = [
+        "node",
+        "bun",
+        "deno",
+        "vite",
+        "next-server",
+        "python",
+        "python3",
+        "uvicorn",
+        "gunicorn",
+        "ruby",
+        "rails",
+        "php",
+        "java",
+        "dotnet",
+        "go",
+        "cargo",
+        "postgres",
+        "mysqld",
+        "mongod",
+        "redis-server",
+        "nginx",
+        "caddy",
+        "docker-proxy",
+        "com.docker.backend",
+        "ngrok",
+        "cloudflared",
+    ];
+    is_dev_port(port) || dev_runtimes.contains(&base)
 }
 
 fn query_listening_dev_ports() -> Vec<ListeningPortInfo> {
@@ -1156,6 +1321,9 @@ Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
                 let port = v.get("port")?.as_u64()? as u16;
                 let pid = v.get("pid")?.as_u64()? as u32;
                 let process_name = v.get("processName")?.as_str()?.trim().to_string();
+                if !is_allowed_dev_listener(port, pid, &process_name) {
+                    return None;
+                }
                 if !seen.insert((port, pid)) {
                     return None;
                 }
@@ -1362,8 +1530,8 @@ pub fn git_details(repo_root: Option<String>) -> Result<GitDetailsSnapshot, Stri
 
     let mut numstats = std::collections::HashMap::<String, (u32, u32)>::new();
     for args in [
-        vec!["-C", root_s.as_str(), "diff", "--numstat"],
-        vec!["-C", root_s.as_str(), "diff", "--cached", "--numstat"],
+        vec!["-C", root_s.as_str(), "-c", "core.quotePath=false", "diff", "--numstat"],
+        vec!["-C", root_s.as_str(), "-c", "core.quotePath=false", "diff", "--cached", "--numstat"],
     ] {
         if let Ok(o) = silent_command("git").args(args).output() {
             if o.status.success() {
@@ -1373,12 +1541,12 @@ pub fn git_details(repo_root: Option<String>) -> Result<GitDetailsSnapshot, Stri
     }
 
     let status_raw = silent_command("git")
-        .args(["-C", &root_s, "status", "--porcelain"])
+        .args(["-C", &root_s, "-c", "core.quotePath=false", "status", "--porcelain", "-uall"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+        .ok_or_else(|| "Unable to read Git status".to_string())?;
     let files: Vec<GitFileChange> = status_raw
         .lines()
         .filter(|l| l.len() >= 4)
@@ -1463,7 +1631,7 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     let root_s = root.to_string_lossy().to_string();
 
     let out_head = silent_command("git")
-        .args(["-C", &root_s, "diff", "HEAD", "--", &rel])
+        .args(["-C", &root_s, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", &rel])
         .output()
         .map_err(|err| format!("git diff failed: {err}"))?;
     if out_head.status.success() {
@@ -1474,7 +1642,7 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     }
 
     let out_wt = silent_command("git")
-        .args(["-C", &root_s, "diff", "--", &rel])
+        .args(["-C", &root_s, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--", &rel])
         .output()
         .map_err(|err| format!("git diff failed: {err}"))?;
     if out_wt.status.success() {
@@ -1485,8 +1653,18 @@ pub fn git_file_diff(repo_root: Option<String>, file_path: String) -> Result<Str
     }
 
     let full = root.join(&rel);
-    if full.is_file() {
-        let content = fs::read_to_string(&full)
+    let untracked = silent_command("git")
+        .args(["-C", &root_s, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", &rel])
+        .output().map_err(|err| err.to_string())?;
+    if untracked.status.success() && !untracked.stdout.is_empty() && full.is_file() {
+        let canonical = full.canonicalize().map_err(|err|err.to_string())?;
+        if !canonical.starts_with(root.canonicalize().map_err(|err|err.to_string())?) || full.is_symlink() {
+            return Err("External files and symlinks cannot be previewed.".into());
+        }
+        if full.metadata().map_err(|err|err.to_string())?.len() > 1_000_000 {
+            return Err("File exceeds the preview limit.".into());
+        }
+        let content = fs::read_to_string(&canonical)
             .map_err(|err| format!("Could not read untracked file: {err}"))?;
         let prefixed = content
             .lines()
@@ -1660,7 +1838,67 @@ pub fn git_commit_all(repo_root: Option<String>, message: String) -> Result<Stri
     Ok(format!("Committed: {}", truncate_inline(msg, 60)))
 }
 
-/// Parse the tail of an Antigravity or Codex JSONL transcript into recent entries.
+fn strip_created_completed_prefix(raw: &str) -> (&str, Option<String>) {
+    let mut rest = raw.trim_start();
+    let mut extracted_time: Option<String> = None;
+    for prefix in ["Created At:", "Completed At:"] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            let after = after.trim_start();
+            let end = after
+                .find(|c: char| c.is_whitespace())
+                .unwrap_or(after.len());
+            let ts = &after[..end];
+            if extracted_time.is_none() {
+                if let Some(t_idx) = ts.find('T') {
+                    let t: String = ts[t_idx + 1..].chars().take(8).collect();
+                    if !t.is_empty() {
+                        extracted_time = Some(t);
+                    }
+                }
+            }
+            rest = after[end..].trim_start();
+        }
+    }
+    (rest, extracted_time)
+}
+
+fn truncate_multiline(text: &str, max_chars: usize) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn extract_content_blocks_text(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(arr) = val.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if item.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        parts.push(t);
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n\n"));
+        }
+    }
+    None
+}
+
+/// Parse the tail of an Antigravity, Codex, or Claude JSONL transcript into clean, readable entries.
 pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTranscriptEntry> {
     let mut entries: Vec<SessionTranscriptEntry> = Vec::new();
     for line in tail.lines() {
@@ -1676,20 +1914,60 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        if matches!(kind, "session_meta" | "turn_context") {
+        let source = val
+            .pointer("/source")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if matches!(
+            kind,
+            "session_meta"
+                | "turn_context"
+                | "token_count"
+                | "usage"
+                | "heartbeat"
+                | "SYSTEM_MESSAGE"
+                | "CONTEXT_SUMMARY"
+        ) || source == "SYSTEM"
+        {
             continue;
         }
-        let role = val
+
+        let explicit_role = val
             .pointer("/role")
             .and_then(Value::as_str)
             .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
+            .or_else(|| val.pointer("/message/role").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim();
+        let tool_name = val
+            .pointer("/tool_name")
+            .and_then(Value::as_str)
             .or_else(|| val.pointer("/tool").and_then(Value::as_str))
-            .or(if !kind.is_empty() { Some(kind) } else { None })
-            .unwrap_or("step")
-            .trim()
-            .to_string();
-        let raw_text = val
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let role = if kind == "USER_INPUT" || source == "USER_EXPLICIT" || explicit_role == "user" {
+            "user".to_string()
+        } else if kind == "PLANNER_RESPONSE"
+            || source == "MODEL" && kind != "GENERIC"
+            || matches!(explicit_role, "assistant" | "model" | "agent_message")
+        {
+            "assistant".to_string()
+        } else if kind == "GENERIC" {
+            tool_name.unwrap_or("tool").to_string()
+        } else if !explicit_role.is_empty() {
+            explicit_role.to_string()
+        } else if let Some(tn) = tool_name {
+            tn.to_string()
+        } else if !kind.is_empty() {
+            kind.to_string()
+        } else {
+            "step".to_string()
+        };
+
+        let is_chat = role == "user" || role == "assistant";
+        let raw_text_owned: Option<String> = val
             .pointer("/toolSummary")
             .and_then(Value::as_str)
             .or_else(|| val.pointer("/args/toolSummary").and_then(Value::as_str))
@@ -1699,15 +1977,48 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .or_else(|| val.pointer("/message").and_then(Value::as_str))
             .or_else(|| val.pointer("/content").and_then(Value::as_str))
             .or_else(|| val.pointer("/text").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool").and_then(Value::as_str));
-        let Some(text_raw) = raw_text else {
+            .map(str::to_string)
+            .or_else(|| val.pointer("/message/content").and_then(extract_content_blocks_text))
+            .or_else(|| val.pointer("/payload/content").and_then(extract_content_blocks_text))
+            .or_else(|| val.pointer("/content").and_then(extract_content_blocks_text))
+            .or_else(|| tool_name.map(str::to_string));
+
+        let Some(text_raw) = raw_text_owned else {
             continue;
         };
-        let text = truncate_inline(text_raw, 180);
+        if text_raw.contains("<SYSTEM_MESSAGE>")
+            || text_raw.contains("The following is a <SYSTEM_MESSAGE>")
+            || text_raw.contains("[plan review]")
+            || text_raw.contains("[plan review due]")
+        {
+            continue;
+        }
+
+        let (cleaned, prefix_time) = if !is_chat || kind == "GENERIC" {
+            strip_created_completed_prefix(&text_raw)
+        } else {
+            (text_raw.trim(), None)
+        };
+        if !is_chat || kind == "GENERIC" {
+            let trimmed_clean = cleaned.trim();
+            if trimmed_clean.is_empty()
+                || trimmed_clean.eq_ignore_ascii_case("ok")
+                || trimmed_clean.starts_with("Tool is running as a background task")
+                || trimmed_clean.starts_with("Showing lines ")
+            {
+                continue;
+            }
+        }
+
+        let text = if is_chat {
+            truncate_multiline(cleaned, 1400)
+        } else {
+            truncate_inline(cleaned, 140)
+        };
         if text.is_empty() || matches!(text.as_str(), "session_meta" | "turn_context") {
             continue;
         }
+
         let time = val
             .pointer("/timestamp")
             .and_then(Value::as_str)
@@ -1715,10 +2026,14 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .unwrap_or("")
             .trim()
             .to_string();
-        let short_time = if let Some(t_idx) = time.find('T') {
-            time[t_idx + 1..].chars().take(8).collect()
+        let short_time = if !time.is_empty() {
+            if let Some(t_idx) = time.find('T') {
+                time[t_idx + 1..].chars().take(8).collect()
+            } else {
+                time.chars().take(8).collect()
+            }
         } else {
-            time.chars().take(8).collect()
+            prefix_time.unwrap_or_default()
         };
         if let Some(last) = entries.last() {
             if last.role == role && last.text == text {
@@ -1854,6 +2169,14 @@ pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
                     .and_then(Value::as_str)
                     .map(|s| truncate_inline(s, 80))
                     .unwrap_or_else(|| kind_str.replace(['.', '_'], " "));
+                if kind_str.contains("escalation") {
+                    crate::escalation::dispatch_if_enabled(
+                        "approval",
+                        &format!("{} requested approval", event.source),
+                        &summary,
+                        "",
+                    );
+                }
                 runtime.push_event(LiveHookEvent {
                     id: event.id.clone(),
                     source: event.source.clone(),
@@ -1985,6 +2308,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_transcript_tail_cleans_antigravity_generic_and_system_noise() {
+        let raw = concat!(
+            "{\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"The following is a <SYSTEM_MESSAGE> noise\"}\n",
+            "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"Clean up the viewer\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:16-05:00 Completed At: 2026-12-27T21:52:42-05:00 OK\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:48-05:00 Tool is running as a background task with task id: abc\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:53:28-05:00 Completed At: 2026-12-27T21:53:28-05:00 Showing lines 1-20 of 50\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:08-05:00 Completed At: 2026-12-27T21:52:10-05:00 Applied 2 edits in adapters.rs\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"Done!\\n\\n- Cleaned logs\\n- Grouped tools\"}\n"
+        );
+        let parsed = parse_transcript_tail(raw, 10);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[0].text, "Clean up the viewer");
+        assert_eq!(parsed[1].role, "tool");
+        assert_eq!(parsed[1].text, "Applied 2 edits in adapters.rs");
+        assert_eq!(parsed[1].time, "21:52:08");
+        assert_eq!(parsed[2].role, "assistant");
+        assert!(parsed[2].text.contains("\n\n- Cleaned logs\n- Grouped tools"));
+    }
+
+    #[test]
     fn git_details_diff_and_worktree_lifecycle() {
         let base = std::env::temp_dir().join(format!(
             "formadeck-git-test-{}-{}",
@@ -2037,6 +2382,9 @@ mod tests {
         assert!(diff.contains("+line three"));
         assert!(git_file_diff(Some(repo_s.clone()), "../secret.txt".to_string()).is_err());
 
+        fs::write(repo.join("preview.txt"),"new content").unwrap();
+        assert!(git_file_diff(Some(repo_s.clone()),"preview.txt".into()).unwrap().contains("+new content"));
+        assert!(!git_file_diff(Some(repo_s.clone()),".git/config".into()).unwrap().contains("formadeck.local"));
         let wt = git_create_worktree(Some(repo_s.clone()), "feat/test-wt".to_string())
             .expect("create worktree");
         assert_eq!(wt.branch, "feat/test-wt");
@@ -2050,6 +2398,86 @@ mod tests {
 
         git_remove_worktree(Some(repo_s.clone()), wt.path.clone()).expect("remove worktree");
         assert!(!PathBuf::from(&wt.path).exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn filters_out_system_and_self_processes_from_dev_servers() {
+        assert!(is_allowed_dev_listener(1420, 1234, "node"));
+        assert!(is_allowed_dev_listener(3000, 1235, "node.exe"));
+        assert!(is_allowed_dev_listener(5432, 1236, "postgres"));
+        assert!(is_allowed_dev_listener(4321, 1237, "python"));
+
+        assert!(!is_allowed_dev_listener(5354, 2001, "mDNSResponder"));
+        assert!(!is_allowed_dev_listener(27015, 2002, "AppleMobileDeviceService"));
+        assert!(!is_allowed_dev_listener(49678, 2003, "jhi_service"));
+        assert!(!is_allowed_dev_listener(21024, 2004, "CustomCursor"));
+        assert!(!is_allowed_dev_listener(49816, 2005, "Antigravity"));
+        assert!(!is_allowed_dev_listener(17777, 2006, "uiflow-studio-tauri"));
+        assert!(!is_allowed_dev_listener(17779, 2007, "uiflow-studio-tauri"));
+        assert!(!is_allowed_dev_listener(3000, std::process::id(), "node"));
+    }
+
+    #[test]
+    fn detects_node_and_cargo_project_scripts() {
+        let base = std::env::temp_dir().join(format!(
+            "fd-scripts-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let node_dir = base.join("node-app");
+        let rust_dir = base.join("rust-app");
+        fs::create_dir_all(&node_dir).unwrap();
+        fs::create_dir_all(&rust_dir).unwrap();
+        fs::write(
+            node_dir.join("package.json"),
+            r#"{"scripts":{"dev":"vite","test":"vitest","build":"vite build","lint":"eslint .","ignored":"echo hi"}}"#,
+        )
+        .unwrap();
+        fs::write(rust_dir.join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
+
+        let node_scripts = detect_project_scripts(Some(node_dir.display().to_string()));
+        assert_eq!(node_scripts.len(), 4);
+        assert_eq!(node_scripts[0].name, "dev");
+        assert_eq!(node_scripts[0].kind, "server");
+        assert_eq!(node_scripts[1].name, "test");
+        assert_eq!(node_scripts[1].kind, "check");
+
+        let rust_scripts = detect_project_scripts(Some(rust_dir.display().to_string()));
+        assert!(rust_scripts.iter().any(|s| s.command == "cargo test" && s.kind == "check"));
+        assert!(rust_scripts.iter().any(|s| s.command == "cargo run" && s.kind == "server"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_binary_prefers_exe_and_cmd_over_extensionless_shim_on_windows() {
+        let base = std::env::temp_dir().join(format!(
+            "formadeck-bin-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("freebuff"), "#!/bin/sh\n").unwrap();
+        fs::write(base.join("freebuff.cmd"), "@echo off\n").unwrap();
+
+        let found_cmd = find_binary_on_path_in_dirs(&[base.clone()], &["freebuff"]).unwrap();
+        assert_eq!(
+            found_cmd.file_name().and_then(|s| s.to_str()),
+            Some("freebuff.cmd")
+        );
+
+        fs::write(base.join("freebuff.exe"), "MZ").unwrap();
+        let found_exe = find_binary_on_path_in_dirs(&[base.clone()], &["freebuff"]).unwrap();
+        assert_eq!(
+            found_exe.file_name().and_then(|s| s.to_str()),
+            Some("freebuff.exe")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

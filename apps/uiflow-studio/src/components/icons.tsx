@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
+  plug: <path d="m14 6 3-3m1 7 3-3m-9-2 7 7m-8-6-3 3a5 5 0 0 0 7 7l3-3m-10 3-5 5" />,
   folder: (
     <path d="M4 7.5A1.5 1.5 0 015.5 6h3.7l2 2h7.3A1.5 1.5 0 0120 9.5v8a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 17.5z" />
   ),
@@ -104,6 +105,31 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   activity: <path d="M3.5 12h4l2.3-6 4.2 12 2.2-6h4.3" />,
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="M21 15l-4.5-4.5L7 20" />
+    </>
+  ),
+  star: <path d="M12 3.5l2.6 5.3 5.9.8-4.2 4.1 1 5.8-5.3-2.8-5.3 2.8 1-5.8-4.2-4.1 5.9-.8z" />,
+  eyeOff: (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 10.6a2.5 2.5 0 003.3 3.3" />
+      <path d="M9.9 5.2A9.8 9.8 0 0112 5c6 0 9.5 7 9.5 7a16.4 16.4 0 01-3.2 4.3M6.2 6.2A16.6 16.6 0 002.5 12s3.5 7 9.5 7a9.7 9.7 0 004.2-1" />
+    </>
+  ),
+  paperclip: (
+    <path d="M21.4 11.1l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.1a2 2 0 01-2.8-2.8l8.5-8.4" />
+  ),
+  arrowUp: <path d="M12 19V5M6 11l6-6 6 6" />,
+  download: (
+    <>
+      <path d="M12 4v12M7 11l5 5 5-5" />
+      <path d="M4 20h16" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;

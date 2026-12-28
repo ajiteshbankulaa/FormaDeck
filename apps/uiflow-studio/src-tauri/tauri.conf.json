@@ -15,7 +15,7 @@
         "label": "main",
         "title": "FormaDeck",
         "width": 18,
-        "height": 640,
+        "height": 68,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
