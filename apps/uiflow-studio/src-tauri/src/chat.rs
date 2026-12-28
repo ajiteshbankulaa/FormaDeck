@@ -347,6 +347,31 @@ fn parse(v: &Value) -> Option<Value> {
     Some(json!({"delta":text}))
 }
 
+fn extract_assistant_blocks(v: &Value) -> Option<Value> {
+    let text = v["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<String>();
+    (!text.is_empty()).then(|| json!({"delta": text, "session": v["session_id"]}))
+}
+
+fn parse_agent_event(agent: &str, v: &Value, answered: bool) -> Option<Value> {
+    if v["type"] == "assistant" && (agent == "cursor-agent" || (agent == "claude" && !answered)) {
+        if let Some(ev) = extract_assistant_blocks(v) {
+            return Some(ev);
+        }
+    }
+    if v["type"] == "result" && v["is_error"] != true && !answered {
+        if let Some(text) = v["result"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(json!({"delta": text}));
+        }
+    }
+    parse(v)
+}
+
 fn run(
     lease: Lease,
     options: Options,
@@ -373,14 +398,17 @@ fn run(
             effective_writable = false;
         }
     }
-    if effective_budget
-        .is_some_and(|dollars| !(1..=100).contains(&dollars))
-        || ((effective_budget.is_some() || options.plan) && agent != "claude")
-    {
-        return Err("Plan mode and a USD 1–100 estimated spend limit require Claude Code.".into());
+    // Apply agent-specific policy fields only to agents that support them so shared
+    // multi-agent / Swarm policies never fail unrelated CLIs.
+    if agent == "claude" {
+        if effective_budget.is_some_and(|dollars| !(1..=100).contains(&dollars)) {
+            return Err("Estimated spend limit must be between USD 1 and 100.".into());
+        }
+    } else {
+        effective_budget = None;
     }
-    if effective_writable && agent != "codex" {
-        return Err("Workspace mode requires Codex".into());
+    if agent != "codex" {
+        effective_writable = false;
     }
     if prompt.trim().is_empty() && options.images.is_empty() {
         return Err("Enter a prompt or attach an image.".into());
@@ -573,19 +601,7 @@ fn run(
         let mut error = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                let parsed = if reader_agent == "cursor-agent" && v["type"] == "assistant" {
-                    let text = v["message"]["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|part| part["type"] == "text")
-                        .filter_map(|part| part["text"].as_str())
-                        .collect::<String>();
-                    (!text.is_empty()).then(|| json!({"delta":text,"session":v["session_id"]}))
-                } else {
-                    parse(&v)
-                };
-                if let Some(event) = parsed {
+                if let Some(event) = parse_agent_event(&reader_agent, &v, answered) {
                     if let Some(msg) = event["error"].as_str() {
                         error = Some(msg.to_owned());
                         continue;
@@ -738,5 +754,91 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(fatal["error"].as_str(), Some("unexpected status 400 Bad Request"));
+    }
+
+    #[test]
+    fn parses_events_for_all_six_streaming_adapters() {
+        // Codex
+        assert_eq!(
+            parse_agent_event("codex", &json!({"type":"thread.started","thread_id":"cx-1"}), false)
+                .unwrap()["session"],
+            "cx-1"
+        );
+        assert_eq!(
+            parse_agent_event(
+                "codex",
+                &json!({"type":"item.completed","item":{"type":"agent_message","text":"codex ok"}}),
+                false
+            )
+            .unwrap()["delta"],
+            "codex ok"
+        );
+        // Claude Code (stream_event + assistant block fallback + result fallback)
+        assert_eq!(
+            parse_agent_event(
+                "claude",
+                &json!({"type":"assistant","session_id":"cl-1","message":{"content":[{"type":"text","text":"claude ok"}]}}),
+                false
+            )
+            .unwrap()["delta"],
+            "claude ok"
+        );
+        assert_eq!(
+            parse_agent_event(
+                "claude",
+                &json!({"type":"result","is_error":false,"result":"claude final"}),
+                false
+            )
+            .unwrap()["delta"],
+            "claude final"
+        );
+        // Gemini CLI
+        assert_eq!(
+            parse_agent_event("gemini", &json!({"type":"init","session_id":"gm-1"}), false)
+                .unwrap()["session"],
+            "gm-1"
+        );
+        assert_eq!(
+            parse_agent_event("gemini", &json!({"type":"message","role":"assistant","content":"gemini ok"}), false)
+                .unwrap()["delta"],
+            "gemini ok"
+        );
+        // OpenCode
+        let oc = parse_agent_event(
+            "opencode",
+            &json!({"type":"text","sessionID":"oc-1","part":{"text":"opencode ok"}}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(oc["session"], "oc-1");
+        assert_eq!(oc["delta"], "opencode ok");
+        // GitHub Copilot
+        assert_eq!(
+            parse_agent_event(
+                "copilot",
+                &json!({"type":"session.start","data":{"sessionId":"cp-1"}}),
+                false
+            )
+            .unwrap()["session"],
+            "cp-1"
+        );
+        assert_eq!(
+            parse_agent_event(
+                "copilot",
+                &json!({"type":"assistant.message","data":{"content":"copilot ok"}}),
+                false
+            )
+            .unwrap()["delta"],
+            "copilot ok"
+        );
+        // Cursor Agent
+        let ca = parse_agent_event(
+            "cursor-agent",
+            &json!({"type":"assistant","session_id":"ca-1","message":{"content":[{"type":"text","text":"cursor ok"}]}}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ca["session"], "ca-1");
+        assert_eq!(ca["delta"], "cursor ok");
     }
 }
