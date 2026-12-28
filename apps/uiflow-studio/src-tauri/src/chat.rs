@@ -322,9 +322,16 @@ fn parse(v: &Value) -> Option<Value> {
         }
         "text" => return Some(json!({"delta":v["part"]["text"],"session":v["sessionID"]})),
         "error" | "turn.failed" => {
-            return Some(
-                json!({"error":v["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("Agent failed")}),
-            )
+            let msg = v["message"]
+                .as_str()
+                .or(v["error"]["message"].as_str())
+                .unwrap_or("Agent failed");
+            if kind == "error"
+                && (msg.starts_with("MCP client for ") || msg.starts_with("Re-connecting"))
+            {
+                return Some(json!({"status": msg}));
+            }
+            return Some(json!({"error": msg}));
         }
         "item.started" if v["item"]["type"] == "command_execution" => {
             return Some(json!({"status":"Running a command"}))
@@ -595,7 +602,7 @@ fn run(
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             let (answered, error) = reader.join().map_err(|_| "Stream interrupted")?;
             let detail = errors.join().ok().flatten();
-            if status.success() && answered && error.is_none() {
+            if status.success() && answered {
                 return Ok(());
             }
             return Err(error
@@ -705,5 +712,31 @@ mod tests {
 
         assert!(is_allowed_image_ext(std::path::Path::new("shot.PNG")));
         assert!(!is_allowed_image_ext(std::path::Path::new("evil.exe")));
+    }
+
+    #[test]
+    fn treats_mcp_and_reconnect_error_events_as_non_fatal_status() {
+        let mcp = parse(&json!({
+            "type": "error",
+            "message": "MCP client for `unreal-mcp` failed to start"
+        }))
+        .unwrap();
+        assert!(mcp.get("error").is_none());
+        assert!(mcp["status"].as_str().unwrap().contains("MCP client for"));
+
+        let retry = parse(&json!({
+            "type": "error",
+            "message": "Re-connecting... 1/5"
+        }))
+        .unwrap();
+        assert!(retry.get("error").is_none());
+        assert!(retry["status"].as_str().unwrap().contains("Re-connecting"));
+
+        let fatal = parse(&json!({
+            "type": "turn.failed",
+            "error": { "message": "unexpected status 400 Bad Request" }
+        }))
+        .unwrap();
+        assert_eq!(fatal["error"].as_str(), Some("unexpected status 400 Bad Request"));
     }
 }
