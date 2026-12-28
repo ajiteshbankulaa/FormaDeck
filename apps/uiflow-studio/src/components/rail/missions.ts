@@ -9,6 +9,7 @@ export interface SwarmWorker {
   task: string;
   files: string[];
   afterWorkerId: string | null;
+  afterWorkerIds?: string[];
   useWorktree: boolean;
   worktreePath?: string;
   threadId?: string;
@@ -22,11 +23,13 @@ export interface SwarmMission {
   projectPath: string | null;
   isolateWorktrees: boolean;
   verifyCmd: string;
+  autoChain?: boolean;
+  maxParallel?: number;
   createdAtMs: number;
   workers: SwarmWorker[];
 }
 
-export type MissionPresetId = "build-review" | "fullstack-split" | "parallel-audit" | "custom";
+export type MissionPresetId = "build-review" | "fullstack-split" | "parallel-audit" | "fan-out-synth" | "custom";
 
 export interface SwarmWorkerDraft {
   id: string;
@@ -35,13 +38,29 @@ export interface SwarmWorkerDraft {
   task: string;
   filesText: string;
   afterWorkerId: string | null;
+  afterWorkerIds?: string[];
 }
 
 export interface SwarmMissionDraft {
   goal: string;
   isolateWorktrees: boolean;
   verifyCmd: string;
+  autoChain?: boolean;
+  maxParallel?: number;
   workers: SwarmWorkerDraft[];
+}
+
+export function getWorkerDeps(w: { afterWorkerId?: string | null; afterWorkerIds?: string[] }): string[] {
+  const out: string[] = [];
+  if (w.afterWorkerIds && w.afterWorkerIds.length > 0) {
+    for (const id of w.afterWorkerIds) {
+      if (id && !out.includes(id)) out.push(id);
+    }
+  }
+  if (w.afterWorkerId && !out.includes(w.afterWorkerId)) {
+    out.push(w.afterWorkerId);
+  }
+  return out;
 }
 
 const MISSIONS_STORAGE_KEY = "fd.swarmMissions.v1";
@@ -167,6 +186,17 @@ export function buildPresetWorkers(
       },
     ];
   }
+  if (preset === "fan-out-synth") {
+    return buildClonedWorkers({
+      count: 4,
+      rolePrefix: "Shard",
+      task: g || "Analyze your assigned shard and return concise findings.",
+      agentStrategy: "round-robin",
+      available,
+      addSynthesizer: true,
+      synthAgent: a1,
+    });
+  }
   return [
     {
       id: w1,
@@ -177,6 +207,93 @@ export function buildPresetWorkers(
       afterWorkerId: null,
     },
   ];
+}
+
+export function buildShardedWorkers(opts: {
+  targets: string[];
+  template: string;
+  rolePrefix: string;
+  agentStrategy: "round-robin" | QuickCommandTarget;
+  available: QuickCommandTarget[];
+  addSynthesizer: boolean;
+  synthAgent?: QuickCommandTarget;
+}): SwarmWorkerDraft[] {
+  const cleanTargets = opts.targets.map((t) => t.trim()).filter(Boolean).slice(0, 100);
+  if (cleanTargets.length === 0) return [];
+  const agents =
+    opts.agentStrategy === "round-robin"
+      ? pickAgents(opts.available, cleanTargets.length)
+      : cleanTargets.map(() => opts.agentStrategy as QuickCommandTarget);
+  const stamp = Date.now().toString(36);
+  const workers: SwarmWorkerDraft[] = cleanTargets.map((target, i) => {
+    const id = `shard-${stamp}-${i + 1}`;
+    const label = target.split(/[\\/]/).filter(Boolean).pop() || target;
+    const taskBody = opts.template.trim()
+      ? opts.template.replace(/\{\{target\}\}/g, target)
+      : `Work on: ${target}`;
+    return {
+      id,
+      role: `${opts.rolePrefix.trim() || "Shard"} ${label}`.slice(0, 40),
+      agent: agents[i]!,
+      task: taskBody,
+      filesText: target,
+      afterWorkerId: null,
+    };
+  });
+  if (opts.addSynthesizer && workers.length > 0) {
+    const synthId = `synth-${stamp}`;
+    const deps = workers.map((w) => w.id);
+    workers.push({
+      id: synthId,
+      role: "Synthesizer",
+      agent: opts.synthAgent ?? agents[0]!,
+      task: `Synthesize outputs from all ${workers.length} upstream workers into one cohesive summary and action plan.`,
+      filesText: "",
+      afterWorkerId: deps[0] ?? null,
+      afterWorkerIds: deps,
+    });
+  }
+  return workers;
+}
+
+export function buildClonedWorkers(opts: {
+  count: number;
+  rolePrefix: string;
+  task: string;
+  agentStrategy: "round-robin" | QuickCommandTarget;
+  available: QuickCommandTarget[];
+  addSynthesizer: boolean;
+  synthAgent?: QuickCommandTarget;
+}): SwarmWorkerDraft[] {
+  const count = Math.max(1, Math.min(100, Math.floor(opts.count) || 1));
+  const agents =
+    opts.agentStrategy === "round-robin"
+      ? pickAgents(opts.available, count)
+      : Array.from({ length: count }, () => opts.agentStrategy as QuickCommandTarget);
+  const stamp = Date.now().toString(36);
+  const prefix = opts.rolePrefix.trim() || "Worker";
+  const workers: SwarmWorkerDraft[] = Array.from({ length: count }, (_, i) => ({
+    id: `clone-${stamp}-${i + 1}`,
+    role: `${prefix} ${i + 1}`,
+    agent: agents[i]!,
+    task: opts.task.trim(),
+    filesText: "",
+    afterWorkerId: null,
+  }));
+  if (opts.addSynthesizer && workers.length > 0) {
+    const synthId = `synth-${stamp}`;
+    const deps = workers.map((w) => w.id);
+    workers.push({
+      id: synthId,
+      role: "Synthesizer",
+      agent: opts.synthAgent ?? agents[0]!,
+      task: `Combine and deduplicate outputs from all ${workers.length} upstream workers into one prioritized result.`,
+      filesText: "",
+      afterWorkerId: deps[0] ?? null,
+      afterWorkerIds: deps,
+    });
+  }
+  return workers;
 }
 
 export function buildWorkerPrompt(
@@ -206,7 +323,7 @@ export function buildWorkerPrompt(
     lines.push("", "Other swarm workers:", siblings);
   }
   if (priorOutput?.trim()) {
-    lines.push("", "Prior worker output (context):", priorOutput.trim().slice(0, 1200));
+    lines.push("", "Prior worker output (context):", priorOutput.trim().slice(0, 3000));
   }
   if (notesSummary?.trim()) {
     lines.push("", "Shared notes:", notesSummary.trim().slice(0, 600));

@@ -248,18 +248,28 @@ fn resolve(agent: &str) -> Option<Command> {
         }
     }
     #[cfg(windows)]
-    for dir in dirs {
-        {
-            let script = dir.join("node_modules").join(match agent {
-                "codex" => "@openai/codex/bin/codex.js",
-                "gemini" => "@google/gemini-cli/dist/index.js",
-                "claude" => "@anthropic-ai/claude-code/cli.js",
-                "opencode" => "opencode-ai/bin/opencode",
-                _ => continue,
-            });
-            if script.is_file() {
-                let mut cmd = Command::new("node");
-                cmd.arg(script);
+    for dir in &dirs {
+        let script = dir.join("node_modules").join(match agent {
+            "codex" => "@openai/codex/bin/codex.js",
+            "gemini" => "@google/gemini-cli/dist/index.js",
+            "claude" => "@anthropic-ai/claude-code/cli.js",
+            "opencode" => "opencode-ai/bin/opencode",
+            _ => continue,
+        });
+        if script.is_file() {
+            let mut cmd = Command::new("node");
+            cmd.arg(script);
+            return Some(cmd);
+        }
+    }
+    #[cfg(windows)]
+    for dir in &dirs {
+        for ext in [".cmd", ".bat"] {
+            let shim = dir.join(format!("{agent}{ext}"));
+            if shim.is_file() {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/C"]);
+                cmd.arg(shim);
                 return Some(cmd);
             }
         }

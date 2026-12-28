@@ -77,6 +77,7 @@ import { RuntimePanel } from "./rail/RuntimePanel";
 import { SettingsPanel, type SettingsTab } from "./rail/SettingsPanel";
 import {
   buildWorkerPrompt,
+  getWorkerDeps,
   loadSwarmMissions,
   saveSwarmMissions,
   type SwarmMission,
@@ -1361,14 +1362,18 @@ export function CommandRail({
     });
   };
 
+  const launchedWorkersRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     saveSwarmMissions(missions);
   }, [missions]);
 
   const launchMissionWorkerInternal = useCallback(
     async (mission: SwarmMission, worker: SwarmWorker, priorOutput?: string) => {
+      const launchKey = `${mission.id}:${worker.id}`;
+      launchedWorkersRef.current.add(launchKey);
       let cwd = worker.worktreePath ?? mission.projectPath ?? activeRepoRoot ?? undefined;
-      if (mission.isolateWorktrees && mission.projectPath && !worker.worktreePath && worker.afterWorkerId === null) {
+      if (mission.isolateWorktrees && mission.projectPath && !worker.worktreePath && getWorkerDeps(worker).length === 0) {
         const idx = mission.workers.findIndex((w) => w.id === worker.id);
         if (idx > 0) {
           const slug = `swarm-${mission.id.slice(-5)}-${worker.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 18)}`;
@@ -1410,7 +1415,7 @@ export function CommandRail({
     [activeRepoRoot, swarm.notes],
   );
 
-  // Sync linked thread statuses into Swarm Missions & auto-chain dependencies in Autonomous mode.
+  // Deterministic wave + multi-dependency auto-chain scheduler.
   useEffect(() => {
     if (missions.length === 0) return;
     const toAutoLaunch: Array<{ mission: SwarmMission; worker: SwarmWorker; priorOutput: string }> = [];
@@ -1443,15 +1448,43 @@ export function CommandRail({
       const updatedMission = missionChanged ? { ...m, workers: updatedWorkers } : m;
       if (missionChanged) changed = true;
 
-      if (swarm.mode === "autonomous") {
-        for (const w of updatedWorkers) {
-          if (w.status === "queued" && w.afterWorkerId) {
-            const dep = updatedWorkers.find((d) => d.id === w.afterWorkerId);
-            if (dep?.status === "complete") {
-              const depThread = dep.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
-              const priorOutput = depThread?.messages[depThread.messages.length - 1]?.text ?? "";
-              toAutoLaunch.push({ mission: updatedMission, worker: w, priorOutput });
-            }
+      const limit = m.maxParallel && m.maxParallel > 0 ? m.maxParallel : Infinity;
+      let runningCount = updatedWorkers.filter(
+        (w) =>
+          w.status === "running" ||
+          (w.status === "queued" && launchedWorkersRef.current.has(`${m.id}:${w.id}`)),
+      ).length;
+
+      const autoChainEnabled = m.autoChain !== false;
+      for (const w of updatedWorkers) {
+        if (runningCount >= limit) break;
+        const launchKey = `${m.id}:${w.id}`;
+        if (w.status !== "queued" || launchedWorkersRef.current.has(launchKey)) continue;
+        const depIds = getWorkerDeps(w);
+        if (depIds.length === 0) {
+          launchedWorkersRef.current.add(launchKey);
+          runningCount++;
+          toAutoLaunch.push({ mission: updatedMission, worker: w, priorOutput: "" });
+        } else if (autoChainEnabled) {
+          const deps = depIds
+            .map((id) => updatedWorkers.find((d) => d.id === id))
+            .filter((d): d is SwarmWorker => Boolean(d));
+          if (deps.length === depIds.length && deps.every((d) => d.status === "complete")) {
+            const combined = deps
+              .map((dep) => {
+                const depThread = dep.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
+                const lastText =
+                  depThread?.messages
+                    .slice()
+                    .reverse()
+                    .find((msg) => msg.role === "assistant" && msg.text.trim())?.text ?? "";
+                return lastText ? `### ${dep.role} (${dep.agent})\n${lastText.slice(0, 1000)}` : "";
+              })
+              .filter(Boolean)
+              .join("\n\n");
+            launchedWorkersRef.current.add(launchKey);
+            runningCount++;
+            toAutoLaunch.push({ mission: updatedMission, worker: w, priorOutput: combined });
           }
         }
       }
@@ -1464,23 +1497,29 @@ export function CommandRail({
     for (const item of toAutoLaunch) {
       void launchMissionWorkerInternal(item.mission, item.worker, item.priorOutput);
     }
-  }, [threads, swarm.mode]);
+  }, [threads, missions]);
 
   const handleCreateMission = (draft: SwarmMissionDraft) => {
     const missionId = `msn-${Date.now()}`;
-    const workers: SwarmWorker[] = draft.workers.map((wd) => ({
-      id: wd.id,
-      role: wd.role,
-      agent: wd.agent,
-      task: wd.task,
-      files: wd.filesText
-        .split(",")
-        .map((f) => f.trim())
-        .filter(Boolean),
-      afterWorkerId: wd.afterWorkerId,
-      useWorktree: draft.isolateWorktrees,
-      status: "queued",
-    }));
+    const autoChain = draft.autoChain ?? true;
+    const maxParallel = draft.maxParallel ?? 6;
+    const workers: SwarmWorker[] = draft.workers.map((wd) => {
+      const deps = getWorkerDeps(wd);
+      return {
+        id: wd.id,
+        role: wd.role,
+        agent: wd.agent,
+        task: wd.task,
+        files: wd.filesText
+          .split(",")
+          .map((f) => f.trim())
+          .filter(Boolean),
+        afterWorkerId: deps[0] ?? null,
+        ...(deps.length > 0 && { afterWorkerIds: deps }),
+        useWorktree: draft.isolateWorktrees,
+        status: "queued",
+      };
+    });
     const mission: SwarmMission = {
       id: missionId,
       title: draft.goal.slice(0, 56),
@@ -1488,19 +1527,26 @@ export function CommandRail({
       projectPath: activeRepoRoot,
       isolateWorktrees: draft.isolateWorktrees,
       verifyCmd: draft.verifyCmd,
+      autoChain,
+      maxParallel,
       createdAtMs: Date.now(),
       workers,
     };
     setMissions((prev) => [mission, ...prev]);
-    const roster = workers.map((w) => `${w.role} (${w.agent})`).join(", ");
+    const roster = workers
+      .slice(0, 6)
+      .map((w) => `${w.role} (${w.agent})`)
+      .join(", ");
+    const suffix = workers.length > 6 ? `, +${workers.length - 6} more` : "";
     void postSwarmNote(
       activeRepoRoot ?? "",
       "human",
       "decision",
-      `Swarm mission started: ${mission.title} — [${roster}]`,
+      `Swarm mission started: ${mission.title} — [${roster}${suffix}]`,
     ).then(() => refreshSwarm());
 
-    const initial = workers.filter((w) => w.afterWorkerId === null);
+    const limit = maxParallel > 0 ? maxParallel : workers.length;
+    const initial = workers.filter((w) => getWorkerDeps(w).length === 0).slice(0, limit);
     for (const w of initial) {
       void launchMissionWorkerInternal(mission, w);
     }
@@ -1511,12 +1557,46 @@ export function CommandRail({
     const mission = missions.find((m) => m.id === missionId);
     const worker = mission?.workers.find((w) => w.id === workerId);
     if (!mission || !worker) return;
-    const dep = worker.afterWorkerId
-      ? mission.workers.find((w) => w.id === worker.afterWorkerId)
-      : undefined;
-    const depThread = dep?.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
-    const priorOutput = depThread?.messages[depThread.messages.length - 1]?.text ?? "";
-    void launchMissionWorkerInternal(mission, worker, priorOutput);
+    const depIds = getWorkerDeps(worker);
+    const combined = depIds
+      .map((id) => {
+        const dep = mission.workers.find((w) => w.id === id);
+        const depThread = dep?.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
+        const lastText =
+          depThread?.messages
+            .slice()
+            .reverse()
+            .find((msg) => msg.role === "assistant" && msg.text.trim())?.text ?? "";
+        return dep && lastText ? `### ${dep.role} (${dep.agent})\n${lastText.slice(0, 1000)}` : "";
+      })
+      .filter(Boolean)
+      .join("\n\n");
+    void launchMissionWorkerInternal(mission, worker, combined);
+  };
+
+  const handleRetryMissionWorker = (missionId: string, workerId: string) => {
+    launchedWorkersRef.current.delete(`${missionId}:${workerId}`);
+    setMissions((prev) =>
+      prev.map((m) =>
+        m.id !== missionId
+          ? m
+          : {
+              ...m,
+              workers: m.workers.map((w) =>
+                w.id === workerId ? { ...w, status: "queued", threadId: undefined } : w,
+              ),
+            },
+      ),
+    );
+    handleStartMissionWorker(missionId, workerId);
+  };
+
+  const handleToggleMissionAutoChain = (missionId: string) => {
+    setMissions((prev) =>
+      prev.map((m) =>
+        m.id === missionId ? { ...m, autoChain: m.autoChain === false } : m,
+      ),
+    );
   };
 
   const handleStopMission = (missionId: string) => {
@@ -2003,6 +2083,8 @@ export function CommandRail({
                 onConnectRepo={handleConnectRepoMcp}
                 onCreateMission={handleCreateMission}
                 onStartMissionWorker={handleStartMissionWorker}
+                onRetryMissionWorker={handleRetryMissionWorker}
+                onToggleMissionAutoChain={handleToggleMissionAutoChain}
                 onOpenMissionWorkerChat={(threadId) => {
                   const found = threads.find((t) => t.id === threadId);
                   if (found) openThread(found);

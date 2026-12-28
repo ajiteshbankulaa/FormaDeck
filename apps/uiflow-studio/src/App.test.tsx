@@ -502,4 +502,36 @@ describe("FormaDeck Edge Command Rail", () => {
     expect(screen.getByText("fixed")).toBeVisible();
     expect(screen.queryByText("GENERIC")).not.toBeInTheDocument();
   });
+
+  it("supports bulk fan-out generating 12+ workers with multi-dependency synthesizer", async () => {
+    const { buildShardedWorkers, buildClonedWorkers, getWorkerDeps } = await import(
+      "./components/rail/missions"
+    );
+
+    const targets = Array.from({ length: 12 }, (_, i) => `src/mod-${i + 1}.ts`);
+    const sharded = buildShardedWorkers({
+      targets,
+      template: "Audit {{target}}",
+      rolePrefix: "Auditor",
+      agentStrategy: "round-robin",
+      available: ["codex", "gemini", "copilot"],
+      addSynthesizer: true,
+    });
+    expect(sharded).toHaveLength(13);
+    expect(sharded[0]!.task).toBe("Audit src/mod-1.ts");
+    const synth = sharded[12]!;
+    expect(synth.role).toBe("Synthesizer");
+    expect(getWorkerDeps(synth)).toHaveLength(12);
+
+    const cloned = buildClonedWorkers({
+      count: 20,
+      rolePrefix: "Worker",
+      task: "Run check",
+      agentStrategy: "codex",
+      available: ["codex"],
+      addSynthesizer: true,
+    });
+    expect(cloned).toHaveLength(21);
+    expect(getWorkerDeps(cloned[20]!)).toHaveLength(20);
+  });
 });

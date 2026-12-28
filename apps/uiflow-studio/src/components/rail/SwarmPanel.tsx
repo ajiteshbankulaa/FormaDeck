@@ -3,7 +3,10 @@ import type { QuickCommandTarget, SwarmHandoffInfo, SwarmSnapshot } from "../../
 import { cn } from "../../lib/format";
 import { Icon } from "../icons";
 import {
+  buildClonedWorkers,
   buildPresetWorkers,
+  buildShardedWorkers,
+  getWorkerDeps,
   type MissionPresetId,
   type SwarmMission,
   type SwarmMissionDraft,
@@ -23,6 +26,8 @@ interface SwarmPanelProps {
   onConnectRepo: () => void;
   onCreateMission: (draft: SwarmMissionDraft) => void;
   onStartMissionWorker: (missionId: string, workerId: string) => void;
+  onRetryMissionWorker?: (missionId: string, workerId: string) => void;
+  onToggleMissionAutoChain?: (missionId: string) => void;
   onOpenMissionWorkerChat: (threadId: string) => void;
   onStopMission: (missionId: string) => void;
   onDismissMission: (missionId: string) => void;
@@ -44,6 +49,7 @@ const PRESETS: Array<{ id: MissionPresetId; label: string }> = [
   { id: "build-review", label: "Build + Review" },
   { id: "fullstack-split", label: "Full-Stack Split" },
   { id: "parallel-audit", label: "Parallel Audit" },
+  { id: "fan-out-synth", label: "Fan-Out + Synth" },
   { id: "custom", label: "Custom" },
 ];
 
@@ -76,6 +82,8 @@ export function SwarmPanel({
   onConnectRepo,
   onCreateMission,
   onStartMissionWorker,
+  onRetryMissionWorker,
+  onToggleMissionAutoChain,
   onOpenMissionWorkerChat,
   onStopMission,
   onDismissMission,
@@ -92,10 +100,24 @@ export function SwarmPanel({
   const [preset, setPreset] = useState<MissionPresetId>("build-review");
   const [goal, setGoal] = useState("");
   const [isolateWorktrees, setIsolateWorktrees] = useState(false);
+  const [autoChain, setAutoChain] = useState(true);
+  const [maxParallel, setMaxParallel] = useState<number>(6);
   const [missionVerifyCmd, setMissionVerifyCmd] = useState("npm test");
   const [workers, setWorkers] = useState<SwarmWorkerDraft[]>(() =>
     buildPresetWorkers("build-review", "", installedAgents),
   );
+  // Bulk Fan-Out state
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkMode, setBulkMode] = useState<"targets" | "clone">("targets");
+  const [bulkTargets, setBulkTargets] = useState("");
+  const [bulkCloneCount, setBulkCloneCount] = useState(8);
+  const [bulkRolePrefix, setBulkRolePrefix] = useState("Shard");
+  const [bulkTemplate, setBulkTemplate] = useState("Audit {{target}} for bugs, edge cases, and quick fixes.");
+  const [bulkAgentStrategy, setBulkAgentStrategy] = useState<"round-robin" | QuickCommandTarget>("round-robin");
+  const [bulkAddSynth, setBulkAddSynth] = useState(true);
+  const [bulkReplace, setBulkReplace] = useState(true);
+  // Mission card filter state
+  const [missionFilters, setMissionFilters] = useState<Record<string, "all" | WorkerStatus>>({});
   const [noteKind, setNoteKind] = useState<"finding" | "decision" | "warning">("finding");
   const [noteBody, setNoteBody] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("npm test");
@@ -114,10 +136,10 @@ export function SwarmPanel({
   };
 
   const addWorker = () => {
-    if (workers.length >= 5) return;
+    if (workers.length >= 100) return;
     const nextIdx = workers.length + 1;
-    const nextId = `w-${Date.now()}`;
-    const fallbackAgent = agentChoices[workers.length % agentChoices.length] ?? "codex";
+    const nextId = `w-${Date.now()}-${nextIdx}`;
+    const fallbackAgent = agentChoices[workers.length % Math.max(1, agentChoices.length)] ?? "codex";
     setWorkers((prev) => [
       ...prev,
       {
@@ -131,11 +153,57 @@ export function SwarmPanel({
     ]);
   };
 
+  const distributeAgents = () => {
+    const pool = installedAgents.filter((a) => a !== "shell");
+    const effective = pool.length > 0 ? pool : agentChoices;
+    if (effective.length === 0) return;
+    setWorkers((prev) =>
+      prev.map((w, idx) => ({ ...w, agent: effective[idx % effective.length]! })),
+    );
+    onFlash(`Distributed ${workers.length} workers across ${effective.length} agents`);
+  };
+
+  const handleGenerateBulk = () => {
+    const generated =
+      bulkMode === "targets"
+        ? buildShardedWorkers({
+            targets: bulkTargets.split(/\r?\n/),
+            template: bulkTemplate,
+            rolePrefix: bulkRolePrefix,
+            agentStrategy: bulkAgentStrategy,
+            available: installedAgents,
+            addSynthesizer: bulkAddSynth,
+          })
+        : buildClonedWorkers({
+            count: bulkCloneCount,
+            rolePrefix: bulkRolePrefix,
+            task: bulkTemplate || goal.trim() || "Execute your assigned subtask.",
+            agentStrategy: bulkAgentStrategy,
+            available: installedAgents,
+            addSynthesizer: bulkAddSynth,
+          });
+    if (generated.length === 0) {
+      onFlash(bulkMode === "targets" ? "Paste at least one target line." : "Choose at least 1 worker.");
+      return;
+    }
+    setPreset("custom");
+    setWorkers((prev) => (bulkReplace ? generated : [...prev, ...generated].slice(0, 100)));
+    setBulkOpen(false);
+    onFlash(`Generated ${generated.length} workers`);
+  };
+
   const removeWorker = (id: string) => {
     setWorkers((prev) =>
       prev
         .filter((w) => w.id !== id)
-        .map((w) => (w.afterWorkerId === id ? { ...w, afterWorkerId: null } : w)),
+        .map((w) => {
+          const nextIds = w.afterWorkerIds?.filter((depId) => depId !== id);
+          return {
+            ...w,
+            afterWorkerId: w.afterWorkerId === id ? (nextIds?.[0] ?? null) : w.afterWorkerId,
+            ...(w.afterWorkerIds && { afterWorkerIds: nextIds }),
+          };
+        }),
     );
   };
 
@@ -145,6 +213,8 @@ export function SwarmPanel({
     onCreateMission({
       goal: goal.trim(),
       isolateWorktrees,
+      autoChain,
+      maxParallel,
       verifyCmd: missionVerifyCmd.trim(),
       workers: workers.map((w) => ({
         ...w,
@@ -154,6 +224,7 @@ export function SwarmPanel({
     });
     setGoal("");
     setBuilderOpen(false);
+    setBulkOpen(false);
     setPreset("build-review");
     setWorkers(buildPresetWorkers("build-review", "", installedAgents));
   };
@@ -318,97 +389,283 @@ export function SwarmPanel({
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className={cn("text-[11px] font-medium", mutedCls)}>
-                Workers ({workers.length}/5)
+                Workers ({workers.length})
               </span>
-              {workers.length < 5 ? (
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
-                  data-testid="add-swarm-worker"
-                  onClick={addWorker}
+                  data-testid="toggle-bulk-fanout"
+                  onClick={() => setBulkOpen((v) => !v)}
                   className="fd-pill py-0.5 text-[10.5px]"
+                  style={
+                    bulkOpen
+                      ? { background: "var(--fd-pill-active)", borderColor: "var(--fd-border-strong)" }
+                      : undefined
+                  }
                 >
-                  + Add worker
+                  {bulkOpen ? "Close bulk" : "+ Bulk Fan-Out"}
                 </button>
-              ) : null}
+                {workers.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={distributeAgents}
+                    title="Round-robin workers across installed agents"
+                    className="fd-pill py-0.5 text-[10.5px]"
+                  >
+                    Distribute
+                  </button>
+                ) : null}
+                {workers.length < 100 ? (
+                  <button
+                    type="button"
+                    data-testid="add-swarm-worker"
+                    onClick={addWorker}
+                    className="fd-pill py-0.5 text-[10.5px]"
+                  >
+                    + Add worker
+                  </button>
+                ) : null}
+              </div>
             </div>
 
-            {workers.map((w, idx) => (
+            {bulkOpen ? (
               <div
-                key={w.id}
-                className="space-y-1.5 rounded-lg border p-2"
-                style={{ background: "var(--fd-bg)", borderColor: "var(--fd-border)" }}
+                data-testid="bulk-fanout-panel"
+                className="space-y-2 rounded-lg border p-2.5"
+                style={{ background: "var(--fd-bg)", borderColor: "var(--fd-border-strong)" }}
               >
+                <div className="fd-seg-track">
+                  <button
+                    type="button"
+                    aria-pressed={bulkMode === "targets"}
+                    onClick={() => setBulkMode("targets")}
+                    className="fd-seg-item text-[11px]"
+                    style={bulkMode === "targets" ? { background: "var(--fd-pill-active)" } : undefined}
+                  >
+                    Paste targets (1/line)
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={bulkMode === "clone"}
+                    onClick={() => setBulkMode("clone")}
+                    className="fd-seg-item text-[11px]"
+                    style={bulkMode === "clone" ? { background: "var(--fd-pill-active)" } : undefined}
+                  >
+                    Clone N copies
+                  </button>
+                </div>
+
+                {bulkMode === "targets" ? (
+                  <textarea
+                    aria-label="Bulk targets"
+                    rows={4}
+                    placeholder={"One file, folder, or task per line…\nsrc/components/rail/AttentionQueue.tsx\nsrc/components/rail/SwarmPanel.tsx"}
+                    value={bulkTargets}
+                    onChange={(e) => setBulkTargets(e.target.value)}
+                    className="w-full font-mono text-[10.5px]"
+                  />
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[4, 8, 12, 20].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setBulkCloneCount(n)}
+                        className="fd-pill py-0.5 text-[10.5px]"
+                        style={
+                          bulkCloneCount === n
+                            ? { background: "var(--fd-pill-active)", borderColor: "var(--fd-border-strong)" }
+                            : undefined
+                        }
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      aria-label="Clone worker count"
+                      value={bulkCloneCount}
+                      onChange={(e) => setBulkCloneCount(Number(e.target.value) || 1)}
+                      className="w-16 py-0.5 font-mono text-[11px]"
+                    />
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5">
                   <input
-                    aria-label={`Worker ${idx + 1} role`}
-                    placeholder="Role (e.g. Backend)"
-                    value={w.role}
-                    onChange={(e) => updateWorker(w.id, { role: e.target.value })}
-                    className="min-w-0 flex-1 py-1 text-[11.5px]"
+                    aria-label="Bulk role prefix"
+                    placeholder="Role prefix"
+                    value={bulkRolePrefix}
+                    onChange={(e) => setBulkRolePrefix(e.target.value)}
+                    className="w-24 py-1 text-[11px]"
                   />
                   <select
-                    aria-label={`Worker ${idx + 1} agent`}
-                    value={w.agent}
-                    onChange={(e) => updateWorker(w.id, { agent: e.target.value as QuickCommandTarget })}
-                    className="shrink-0 py-1 text-[11px]"
+                    aria-label="Bulk agent strategy"
+                    value={bulkAgentStrategy}
+                    onChange={(e) =>
+                      setBulkAgentStrategy(e.target.value as "round-robin" | QuickCommandTarget)
+                    }
+                    className="min-w-0 flex-1 py-1 text-[11px]"
                   >
+                    <option value="round-robin">Round-robin installed</option>
                     {agentChoices.map((opt) => (
                       <option key={opt} value={opt}>
-                        {opt}
+                        All {opt}
                       </option>
                     ))}
                   </select>
-                  {workers.length > 1 ? (
-                    <button
-                      type="button"
-                      aria-label={`Remove worker ${w.role}`}
-                      onClick={() => removeWorker(w.id)}
-                      className="fd-icon-btn h-6 w-6 hover:text-[#ff6b7a]"
-                    >
-                      <Icon name="x" className="h-3 w-3" />
-                    </button>
-                  ) : null}
                 </div>
+
                 <input
-                  aria-label={`Worker ${idx + 1} task`}
-                  placeholder="Subtask (defaults to mission goal)"
-                  value={w.task}
-                  onChange={(e) => updateWorker(w.id, { task: e.target.value })}
-                  className="w-full py-1 text-[11.5px]"
+                  aria-label="Bulk task template"
+                  placeholder={bulkMode === "targets" ? "Template (use {{target}})" : "Shared task for each copy"}
+                  value={bulkTemplate}
+                  onChange={(e) => setBulkTemplate(e.target.value)}
+                  className="w-full py-1 text-[11px]"
                 />
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label={`Worker ${idx + 1} execution`}
-                    value={w.afterWorkerId ?? ""}
-                    onChange={(e) =>
-                      updateWorker(w.id, { afterWorkerId: e.target.value || null })
-                    }
-                    className="shrink-0 py-1 text-[11px]"
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={bulkAddSynth}
+                        onChange={(e) => setBulkAddSynth(e.target.checked)}
+                      />
+                      <span>+ Synthesizer</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={bulkReplace}
+                        onChange={(e) => setBulkReplace(e.target.checked)}
+                      />
+                      <span>Replace list</span>
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="generate-bulk-workers"
+                    onClick={handleGenerateBulk}
+                    className="primary py-1 text-[11px]"
                   >
-                    <option value="">Parallel</option>
-                    {workers
-                      .filter((other) => other.id !== w.id)
-                      .map((other) => (
-                        <option key={other.id} value={other.id}>
-                          After: {other.role || "Worker"}
-                        </option>
-                      ))}
-                  </select>
-                  <input
-                    aria-label={`Worker ${idx + 1} files`}
-                    placeholder="File scope (optional, comma-sep)"
-                    value={w.filesText}
-                    onChange={(e) => updateWorker(w.id, { filesText: e.target.value })}
-                    className="min-w-0 flex-1 py-1 font-mono text-[10.5px]"
-                  />
+                    Generate workers
+                  </button>
                 </div>
               </div>
-            ))}
+            ) : null}
+
+            <div className={cn("space-y-2", workers.length > 4 && "max-h-72 overflow-y-auto pr-0.5")}>
+              {workers.map((w, idx) => {
+                const multiDeps = w.afterWorkerIds && w.afterWorkerIds.length > 1;
+                return (
+                  <div
+                    key={w.id}
+                    className="space-y-1.5 rounded-lg border p-2"
+                    style={{ background: "var(--fd-bg)", borderColor: "var(--fd-border)" }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        aria-label={`Worker ${idx + 1} role`}
+                        placeholder="Role (e.g. Backend)"
+                        value={w.role}
+                        onChange={(e) => updateWorker(w.id, { role: e.target.value })}
+                        className="min-w-0 flex-1 py-1 text-[11.5px]"
+                      />
+                      <select
+                        aria-label={`Worker ${idx + 1} agent`}
+                        value={w.agent}
+                        onChange={(e) => updateWorker(w.id, { agent: e.target.value as QuickCommandTarget })}
+                        className="shrink-0 py-1 text-[11px]"
+                      >
+                        {agentChoices.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                      {workers.length > 1 ? (
+                        <button
+                          type="button"
+                          aria-label={`Remove worker ${w.role}`}
+                          onClick={() => removeWorker(w.id)}
+                          className="fd-icon-btn h-6 w-6 hover:text-[#ff6b7a]"
+                        >
+                          <Icon name="x" className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                    </div>
+                    <input
+                      aria-label={`Worker ${idx + 1} task`}
+                      placeholder="Subtask (defaults to mission goal)"
+                      value={w.task}
+                      onChange={(e) => updateWorker(w.id, { task: e.target.value })}
+                      className="w-full py-1 text-[11.5px]"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {multiDeps ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWorker(w.id, { afterWorkerId: null, afterWorkerIds: undefined })
+                          }
+                          title="Click to clear multi-worker dependency"
+                          className="fd-pill shrink-0 py-0.5 text-[10.5px]"
+                        >
+                          After {w.afterWorkerIds!.length} workers ×
+                        </button>
+                      ) : (
+                        <select
+                          aria-label={`Worker ${idx + 1} execution`}
+                          value={w.afterWorkerId ?? ""}
+                          onChange={(e) =>
+                            updateWorker(w.id, {
+                              afterWorkerId: e.target.value || null,
+                              afterWorkerIds: e.target.value ? [e.target.value] : undefined,
+                            })
+                          }
+                          className="shrink-0 py-1 text-[11px]"
+                        >
+                          <option value="">Parallel</option>
+                          {workers
+                            .filter((other) => other.id !== w.id)
+                            .map((other) => (
+                              <option key={other.id} value={other.id}>
+                                After: {other.role || "Worker"}
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                      <input
+                        aria-label={`Worker ${idx + 1} files`}
+                        placeholder="File scope (optional, comma-sep)"
+                        value={w.filesText}
+                        onChange={(e) => updateWorker(w.id, { filesText: e.target.value })}
+                        className="min-w-0 flex-1 py-1 font-mono text-[10.5px]"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-2 border-t pt-2" style={{ borderColor: "var(--fd-border)" }}>
+            <label className="between cursor-pointer text-[11.5px]">
+              <span>Auto-chain dependent stages</span>
+              <span className="fd-switch">
+                <input
+                  type="checkbox"
+                  checked={autoChain}
+                  onChange={(e) => setAutoChain(e.target.checked)}
+                />
+                <span className="fd-switch-thumb" />
+              </span>
+            </label>
             <label className="between cursor-pointer text-[11.5px]">
               <span>Isolate parallel workers in git worktrees</span>
               <span className="fd-switch">
@@ -419,6 +676,21 @@ export function SwarmPanel({
                 />
                 <span className="fd-switch-thumb" />
               </span>
+            </label>
+            <label className="between text-[11.5px]">
+              <span>Max parallel workers</span>
+              <select
+                aria-label="Max parallel workers"
+                value={String(maxParallel)}
+                onChange={(e) => setMaxParallel(Number(e.target.value))}
+                className="py-0.5 text-[11px]"
+              >
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="6">6</option>
+                <option value="12">12</option>
+                <option value="0">Unlimited</option>
+              </select>
             </label>
             <div className="flex items-center gap-1.5">
               <input
@@ -434,7 +706,7 @@ export function SwarmPanel({
                 disabled={!goal.trim() || workers.length === 0}
                 className="primary shrink-0"
               >
-                Launch Swarm
+                Launch Swarm ({workers.length})
               </button>
             </div>
           </div>
@@ -449,7 +721,17 @@ export function SwarmPanel({
           </div>
           {missions.map((mission) => {
             const doneCount = mission.workers.filter((w) => w.status === "complete").length;
-            const anyRunning = mission.workers.some((w) => w.status === "running");
+            const runningCount = mission.workers.filter((w) => w.status === "running").length;
+            const queuedCount = mission.workers.filter((w) => w.status === "queued").length;
+            const failedCount = mission.workers.filter((w) => w.status === "failed").length;
+            const anyRunning = runningCount > 0;
+            const pct = mission.workers.length > 0 ? Math.round((doneCount / mission.workers.length) * 100) : 0;
+            const autoChainOn = mission.autoChain !== false;
+            const activeFilter = missionFilters[mission.id] ?? "all";
+            const visibleWorkers =
+              activeFilter === "all"
+                ? mission.workers
+                : mission.workers.filter((w) => w.status === activeFilter);
             return (
               <div
                 key={mission.id}
@@ -463,9 +745,28 @@ export function SwarmPanel({
                     <div className={cn("text-[11px]", mutedCls)}>
                       {mission.projectPath ? folderName(mission.projectPath) : "Workspace"} ·{" "}
                       {doneCount}/{mission.workers.length} done
+                      {runningCount > 0 ? ` · ${runningCount} active` : ""}
+                      {queuedCount > 0 ? ` · ${queuedCount} queued` : ""}
+                      {failedCount > 0 ? ` · ${failedCount} failed` : ""}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    {onToggleMissionAutoChain ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleMissionAutoChain(mission.id)}
+                        aria-pressed={autoChainOn}
+                        title="Toggle auto-chaining of dependent workers"
+                        className="fd-pill py-0.5 text-[10.5px]"
+                        style={
+                          autoChainOn
+                            ? { color: "var(--fd-ok)", borderColor: "color-mix(in srgb, var(--fd-ok) 35%, var(--fd-border))" }
+                            : undefined
+                        }
+                      >
+                        {autoChainOn ? "Auto-chain" : "Manual"}
+                      </button>
+                    ) : null}
                     {mission.verifyCmd ? (
                       <button
                         type="button"
@@ -498,13 +799,48 @@ export function SwarmPanel({
                   </div>
                 </div>
 
-                <ul className="space-y-1.5">
-                  {mission.workers.map((w) => {
-                    const dep = w.afterWorkerId
-                      ? mission.workers.find((o) => o.id === w.afterWorkerId)
-                      : null;
-                    const depReady = !dep || dep.status === "complete";
+                <div
+                  className="h-1 w-full overflow-hidden rounded-full"
+                  style={{ background: "var(--fd-bg)" }}
+                >
+                  <div
+                    className="h-full transition-all duration-300"
+                    style={{
+                      width: `${pct}%`,
+                      background: failedCount > 0 ? "var(--fd-err)" : "var(--fd-ok)",
+                    }}
+                  />
+                </div>
+
+                {mission.workers.length > 6 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {(["all", "running", "queued", "complete", "failed"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setMissionFilters((prev) => ({ ...prev, [mission.id]: f }))}
+                        className="fd-pill py-0.5 text-[10px] capitalize"
+                        style={
+                          activeFilter === f
+                            ? { background: "var(--fd-pill-active)", borderColor: "var(--fd-border-strong)" }
+                            : undefined
+                        }
+                      >
+                        {f === "complete" ? "Done" : f}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                <ul className={cn("space-y-1.5", mission.workers.length > 6 && "max-h-64 overflow-y-auto pr-0.5")}>
+                  {visibleWorkers.map((w) => {
+                    const depIds = getWorkerDeps(w);
+                    const deps = depIds
+                      .map((id) => mission.workers.find((o) => o.id === id))
+                      .filter((o): o is typeof w => Boolean(o));
+                    const depReady = deps.every((d) => d.status === "complete");
                     const canManualStart = w.status === "queued" && depReady;
+                    const canRetry = (w.status === "failed" || w.status === "stopped") && Boolean(onRetryMissionWorker);
                     return (
                       <li
                         key={w.id}
@@ -520,6 +856,15 @@ export function SwarmPanel({
                           <span className="fd-tag-pill shrink-0">{w.agent}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                          {canRetry ? (
+                            <button
+                              type="button"
+                              onClick={() => onRetryMissionWorker?.(mission.id, w.id)}
+                              className="fd-pill py-0.5 text-[10.5px] text-[#fbbf24]"
+                            >
+                              Retry
+                            </button>
+                          ) : null}
                           {canManualStart ? (
                             <button
                               type="button"
@@ -539,7 +884,11 @@ export function SwarmPanel({
                             </button>
                           ) : (
                             <span className={mutedCls}>
-                              {dep ? `After ${dep.role}` : WORKER_LABEL[w.status]}
+                              {deps.length > 1
+                                ? `After ${deps.length} workers`
+                                : deps.length === 1
+                                  ? `After ${deps[0]!.role}`
+                                  : WORKER_LABEL[w.status]}
                             </span>
                           )}
                         </div>

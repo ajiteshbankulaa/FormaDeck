@@ -253,13 +253,35 @@ pub fn launch_interactive_agent(
 
     #[cfg(windows)]
     {
+        let ext = resolved
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
         if let Some(wt) = find_binary_on_path(&["wt"]) {
             let mut cmd = Command::new(wt);
             if !workdir.is_empty() {
                 cmd.args(["-d", &workdir]);
             }
-            cmd.arg(&resolved);
-            cmd.args(&args);
+            if matches!(ext.as_str(), "cmd" | "bat") {
+                cmd.args(["cmd.exe", "/K"]);
+                cmd.arg(&resolved);
+                cmd.args(&args);
+            } else if ext == "ps1" {
+                cmd.args([
+                    "powershell.exe",
+                    "-NoExit",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ]);
+                cmd.arg(&resolved);
+                cmd.args(&args);
+            } else {
+                cmd.arg(&resolved);
+                cmd.args(&args);
+            }
             cmd.spawn().map_err(|e| format!("Could not launch terminal: {e}"))?;
         } else {
             // Pass binary and args via env vars so zero shell interpolation occurs.
@@ -272,6 +294,8 @@ pub fn launch_interactive_agent(
             cmd.args([
                 "-NoExit",
                 "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
                 "-Command",
                 "$a = ConvertFrom-Json $env:FD_AGENT_ARGS; & $env:FD_AGENT_BIN @a",
             ]);

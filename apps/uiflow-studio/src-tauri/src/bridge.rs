@@ -247,15 +247,20 @@ pub struct LiveActivitySnapshot {
     pub checked_at: String,
 }
 
-pub(crate) fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+pub(crate) fn find_binary_on_path_in_dirs(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat", ".ps1"]
+        &[".exe", ".cmd", ".bat", ".ps1"]
     } else {
         &[""]
     };
-    for dir in std::env::split_paths(&path_var) {
+    for dir in dirs {
         for name in names {
+            if cfg!(windows) && name.contains('.') {
+                let exact = dir.join(name);
+                if exact.is_file() {
+                    return Some(exact);
+                }
+            }
             for ext in exts {
                 let candidate = dir.join(format!("{name}{ext}"));
                 if candidate.is_file() {
@@ -265,6 +270,12 @@ pub(crate) fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub(crate) fn find_binary_on_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    find_binary_on_path_in_dirs(&dirs, names)
 }
 
 pub(crate) fn silent_command(program: &str) -> Command {
@@ -2436,6 +2447,37 @@ mod tests {
         let rust_scripts = detect_project_scripts(Some(rust_dir.display().to_string()));
         assert!(rust_scripts.iter().any(|s| s.command == "cargo test" && s.kind == "check"));
         assert!(rust_scripts.iter().any(|s| s.command == "cargo run" && s.kind == "server"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_binary_prefers_exe_and_cmd_over_extensionless_shim_on_windows() {
+        let base = std::env::temp_dir().join(format!(
+            "formadeck-bin-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("freebuff"), "#!/bin/sh\n").unwrap();
+        fs::write(base.join("freebuff.cmd"), "@echo off\n").unwrap();
+
+        let found_cmd = find_binary_on_path_in_dirs(&[base.clone()], &["freebuff"]).unwrap();
+        assert_eq!(
+            found_cmd.file_name().and_then(|s| s.to_str()),
+            Some("freebuff.cmd")
+        );
+
+        fs::write(base.join("freebuff.exe"), "MZ").unwrap();
+        let found_exe = find_binary_on_path_in_dirs(&[base.clone()], &["freebuff"]).unwrap();
+        assert_eq!(
+            found_exe.file_name().and_then(|s| s.to_str()),
+            Some("freebuff.exe")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
