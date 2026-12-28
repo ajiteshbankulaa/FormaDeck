@@ -11,6 +11,7 @@ import { defaultPolicy, notify, outcome, stopManaged, type Policy } from "../lib
 import {
   answerSwarmQuestion,
   commitGitAll,
+  connectRepoMcp,
   createAntigravityConversation,
   createGitWorktree,
   discoverAgents,
@@ -23,13 +24,17 @@ import {
   fetchGitDetails,
   fetchGitFileDiff,
   fetchLiveActivity,
+  fetchProjectScripts,
   fetchProjects,
   fetchSessionTranscript,
   fetchSwarmSnapshot,
   focusAppWindow,
+  getProjectPolicy,
+  isRepoMcpConnected,
   isTauriRuntime,
   killProcessNative,
   launchInteractiveAgent,
+  launchProjectScript,
   openExternalUrlNative,
   openLocalUrlNative,
   openPopoutWindow,
@@ -41,6 +46,7 @@ import {
   runDockerAction,
   runQuickCommand,
   scanAllSessions,
+  sendRemoteEscalation,
   setPopoutAlwaysOnTop,
   setSwarmMode,
   updateRailConfig,
@@ -52,8 +58,10 @@ import {
   type GitDetailsSnapshot,
   type LiveActivitySnapshot,
   type ProjectInfo,
+  type ProjectScriptInfo,
   type QuickCommandTarget,
   type SessionTranscriptEntry,
+  type SwarmHandoffInfo,
   type SwarmSnapshot,
   type SyncedAgentSession,
 } from "../lib/daemon";
@@ -66,7 +74,16 @@ import { AttentionQueue, type AttentionItem } from "./rail/AttentionQueue";
 import { ChatDetailView } from "./rail/ChatDetailView";
 import { FolderTreeView } from "./rail/FolderTreeView";
 import { RuntimePanel } from "./rail/RuntimePanel";
-import { SettingsPanel } from "./rail/SettingsPanel";
+import { SettingsPanel, type SettingsTab } from "./rail/SettingsPanel";
+import {
+  buildWorkerPrompt,
+  loadSwarmMissions,
+  saveSwarmMissions,
+  type SwarmMission,
+  type SwarmMissionDraft,
+  type SwarmWorker,
+  type WorkerStatus,
+} from "./rail/missions";
 import { SwarmPanel } from "./rail/SwarmPanel";
 import {
   CHAT_STORAGE_KEY,
@@ -89,16 +106,6 @@ import { Review } from "./Review";
 
 export { mapPendingList };
 
-const TARGET_OPTIONS: QuickCommandTarget[] = [
-  "codex",
-  "claude",
-  "gemini",
-  "opencode",
-  "copilot",
-  "cursor-agent",
-  "shell",
-];
-
 export interface AttentionCounts {
   waiting: number;
   approvals: number;
@@ -113,6 +120,7 @@ export interface CommandRailProps {
   prefs: RailPreferences;
   onPrefsChange: (next: RailPreferences) => void;
   onAttention?: (counts: AttentionCounts) => void;
+  onAutoExpand?: () => void;
   initialTab?: RailTabId;
   hidden?: boolean;
   pinned?: boolean;
@@ -126,6 +134,7 @@ export function CommandRail({
   prefs,
   onPrefsChange,
   onAttention,
+  onAutoExpand,
   initialTab = "tasks",
   hidden = false,
   pinned = false,
@@ -135,10 +144,21 @@ export function CommandRail({
 }: CommandRailProps) {
   const { config, showChatbox } = prefs;
 
-  const [view, setView] = useState<"folders" | "swarm" | "chat">(() =>
-    initialTab === "chats" ? "chat" : "folders",
+  const [view, setView] = useState<"folders" | "swarm" | "runtime" | "chat">(() =>
+    initialTab === "chats"
+      ? "chat"
+      : initialTab === "swarm"
+        ? "swarm"
+        : initialTab === "runtime" || initialTab === "deploy"
+          ? "runtime"
+          : "folders",
   );
   const [swarm, setSwarm] = useState<SwarmSnapshot>(EMPTY_SWARM_SNAPSHOT);
+  const [missions, setMissions] = useState<SwarmMission[]>(() => loadSwarmMissions());
+  const [repoMcpConnected, setRepoMcpConnected] = useState(false);
+  const [projectScripts, setProjectScripts] = useState<ProjectScriptInfo[]>([]);
+  const [scriptRunning, setScriptRunning] = useState<string | null>(null);
+  const [scriptResult, setScriptResult] = useState<{ name: string; ok: boolean; output: string } | null>(null);
   const [adapters, setAdapters] = useState<AgentAdapterInfo[]>([]);
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModels>({
     modelsByAgent: {},
@@ -148,6 +168,7 @@ export function CommandRail({
   const [customModelDraft, setCustomModelDraft] = useState("");
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("rail");
 
   useEffect(() => {
     void discoverAgents().then(setAdapters);
@@ -170,9 +191,7 @@ export function CommandRail({
     base.add("shell");
     return [...base] as QuickCommandTarget[];
   }, [adapters]);
-  const [panel, setPanel] = useState<"tools" | "review" | "runtime" | null>(() =>
-    initialTab === "deploy" ? "runtime" : null,
-  );
+  const [panel, setPanel] = useState<"tools" | "review" | null>(null);
   const [popoutOnTop, setPopoutOnTop] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -219,7 +238,6 @@ export function CommandRail({
   const [activeThreadId, setActiveThreadId] = useState<string>(
     () => localStorage.getItem("fd.thread") ?? threads[0]?.id ?? "",
   );
-  const [chatSettings, setChatSettings] = useState(false);
   const [largeText, setLargeText] = useState(() => localStorage.getItem("fd.largeChat") === "true");
   const [enterSend, setEnterSend] = useState(() => localStorage.getItem("fd.enterSend") !== "false");
   const [chatTarget, setChatTarget] = useState<QuickCommandTarget>("codex");
@@ -261,8 +279,8 @@ export function CommandRail({
   const activeRoot = useRef(activeRepoRoot);
   activeRoot.current = activeRepoRoot;
 
-  const tools = useTools(!hidden || chatSettings);
-  const { agents: installed, scan } = tools;
+  const tools = useTools(!hidden);
+  const { agents: installed } = tools;
 
   const managed = useMemo(
     () => threads.filter((t) => t.state === "running" && t.target !== "shell"),
@@ -437,14 +455,20 @@ export function CommandRail({
   ]);
 
   useEffect(() => {
-    if (initialTab === "deploy") setPanel("runtime");
-    else if (initialTab === "chats") setView("chat");
-    else if (initialTab === "projects" || initialTab === "tasks") setView("folders");
+    if (initialTab === "deploy" || initialTab === "runtime") {
+      setPanel(null);
+      setView("runtime");
+    } else if (initialTab === "swarm") {
+      setPanel(null);
+      setView("swarm");
+    } else if (initialTab === "chats") {
+      setPanel(null);
+      setView("chat");
+    } else if (initialTab === "projects" || initialTab === "tasks") {
+      setPanel(null);
+      setView("folders");
+    }
   }, [initialTab]);
-
-  useEffect(() => {
-    if (chatSettings) void scan();
-  }, [chatSettings, scan]);
 
   // Persist threads safely
   useEffect(() => {
@@ -521,7 +545,6 @@ export function CommandRail({
     const summon = () => {
       setPanel(null);
       setSettingsOpen(false);
-      setChatSettings(false);
       setShowSpawn(false);
       window.requestAnimationFrame(() => composer.current?.focus());
     };
@@ -579,15 +602,18 @@ export function CommandRail({
       const list = await scanAllSessions(customSources);
       if (disposed) return;
       if (seenExternal.current !== null && mode === "rail") {
+        let shouldExpand = false;
         for (const s of list) {
           const key = `${s.source}:${s.sessionId}`;
           const prev = seenExternal.current.get(key);
           if (s.needsReply && (!prev || !prev.needsReply || s.updatedAtMs > prev.updatedAtMs)) {
             notify("question");
+            shouldExpand = true;
           } else if (prev && prev.status === "active" && s.status === "idle") {
             notify("complete");
           }
         }
+        if (shouldExpand) onAutoExpand?.();
       }
       seenExternal.current = new Map(
         list.map((s) => [
@@ -596,14 +622,14 @@ export function CommandRail({
         ]),
       );
       setSyncedSessions(list);
-      if (!disposed) timer = window.setTimeout(poll, 8000);
+      if (!disposed) timer = window.setTimeout(poll, 3000);
     };
     void poll();
     return () => {
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [customSources, mode]);
+  }, [customSources, mode, onAutoExpand]);
 
   const refreshSwarm = useCallback(async () => {
     const snap = await fetchSwarmSnapshot();
@@ -648,6 +674,11 @@ export function CommandRail({
         }
         if (mode === "rail" && [...requests.keys()].some((id) => !known.has(id))) {
           notify("approval");
+          onAutoExpand?.();
+          const newest = [...requests.values()].find((q) => !known.has(q.key));
+          if (newest) {
+            void sendRemoteEscalation("approval", `${newest.agent} requested approval`, newest.question, "");
+          }
         }
         known = new Set(requests.keys());
         setQuestions([...requests.values()]);
@@ -700,8 +731,14 @@ export function CommandRail({
 
   useEffect(() => {
     if (hidden) return;
-    if (panel === "runtime") void refreshDeployments(activeRepoRoot);
-  }, [hidden, panel, activeRepoRoot, refreshDeployments]);
+    if (view === "runtime") {
+      void refreshDeployments(activeRepoRoot);
+      void fetchProjectScripts(activeRepoRoot).then(setProjectScripts);
+    }
+    if (view === "swarm") {
+      void isRepoMcpConnected(activeRepoRoot).then(setRepoMcpConnected);
+    }
+  }, [hidden, view, activeRepoRoot, refreshDeployments]);
 
   useEffect(() => {
     diffVersion.current++;
@@ -717,18 +754,18 @@ export function CommandRail({
   const isLight = config.theme === "paper";
   const isGlass = config.theme === "glass";
   const shellCls = isLight
-    ? "bg-[#f6f4ef]/97 text-[#1e211d] border-[#dad4c8]"
+    ? "border-[var(--fd-border)]"
     : isGlass
-      ? "bg-[#0d1220]/84 text-[#e9effa] border-white/15 backdrop-blur-2xl"
-      : "bg-[#0c0f15]/97 text-[#e6edf3] border-white/[0.08]";
+      ? "border-[var(--fd-border)] backdrop-blur-2xl"
+      : "border-[var(--fd-border)]";
   const theme: RailThemeClasses = {
-    borderCls: isLight ? "border-[#e0dbd0]" : "border-white/[0.065]",
-    divideCls: isLight ? "divide-[#e0dbd0]" : "divide-white/[0.065]",
-    mutedCls: isLight ? "text-[#656b61]" : "text-[#7d889c]",
-    subtleBg: isLight ? "bg-black/[0.035]" : "bg-white/[0.03]",
-    hoverBg: isLight ? "hover:bg-black/[0.05]" : "hover:bg-white/[0.05]",
-    accentText: isLight ? "text-[#4e7c59]" : isGlass ? "text-[#7dd3fc]" : "text-[#8ea0ff]",
-    accentLine: isLight ? "bg-[#4e7c59]" : isGlass ? "bg-[#7dd3fc]" : "bg-[#7c8cff]",
+    borderCls: "border-[var(--fd-border)]",
+    divideCls: "divide-[var(--fd-border)]",
+    mutedCls: "text-[var(--fd-muted)]",
+    subtleBg: "bg-[var(--fd-surface)]",
+    hoverBg: isLight ? "hover:bg-black/[0.045]" : "hover:bg-white/[0.045]",
+    accentText: "text-[var(--fd-text)]",
+    accentLine: "bg-[var(--fd-cta-bg)]",
   };
 
   const patchConfig = (patch: Partial<EdgeRailConfig>) => {
@@ -837,13 +874,28 @@ export function CommandRail({
     if (!text && attachments.length === 0) return;
     const root = cwd ?? activeRepoRoot ?? undefined;
     if (!fresh && source?.state === "running") return;
+    const repoPolicy = root ? await getProjectPolicy(root) : null;
+    if (repoPolicy && target === "shell" && (!repoPolicy.allowShell || repoPolicy.profile === "review-only")) {
+      flash(`Shell commands blocked by ${folderName(root!)} policy (${repoPolicy.profile}).`);
+      return;
+    }
     const reuse =
       !fresh &&
       source &&
       (!source.messages.length ||
         (source.target === target && source.cwd === root && (source.session || target === "shell")));
     const thread = reuse && source ? source : DEFAULT_THREAD();
-    const effective = thread.policy ?? access;
+    const basePolicy = thread.policy ?? access;
+    const effective: Policy = repoPolicy
+      ? {
+          ...basePolicy,
+          timeout: Math.min(basePolicy.timeout, repoPolicy.maxRuntimeSecs),
+          writable: repoPolicy.profile === "review-only" ? false : basePolicy.writable,
+          ...(target === "claude" && repoPolicy.spendCapUsd > 0
+            ? { budget: Math.max(1, Math.min(100, Math.round(repoPolicy.spendCapUsd))) }
+            : {}),
+        }
+      : basePolicy;
     const id = thread.id;
     const start = Date.now();
     const user: ChatMessage = {
@@ -873,7 +925,6 @@ export function CommandRail({
     setActiveThreadId(id);
     setSelectedSessionKey(null);
     setSelectedSession(null);
-    setChatSettings(false);
     if (openChat && (!fresh || !fleetMode)) setView("chat");
     let finalState: ChatThread["state"] = "failure";
     let sessionId = thread.session;
@@ -981,7 +1032,17 @@ export function CommandRail({
       setThreads((prev) =>
         prev.map((t) => (t.id === id ? { ...t, state: finalState, updated: Date.now() } : t)),
       );
-      if (finalState !== "stopped" && target !== "shell") notify(finalState);
+      if (finalState !== "stopped" && target !== "shell") {
+        notify(finalState);
+        if (finalState === "failure" || finalState === "question") {
+          void sendRemoteEscalation(
+            finalState,
+            `${target} ${finalState === "failure" ? "failed" : "needs input"}`,
+            output.slice(0, 280) || next.title,
+            root ? folderName(root) : "",
+          );
+        }
+      }
     }
   };
 
@@ -1178,14 +1239,283 @@ export function CommandRail({
 
   const openTools = () => {
     setPanel("tools");
-    setChatSettings(false);
     setSettingsOpen(false);
   };
 
   const openRuntime = () => {
-    setPanel((cur) => (cur === "runtime" ? null : "runtime"));
-    setChatSettings(false);
+    setPanel(null);
     setSettingsOpen(false);
+    setView("runtime");
+    void refreshDeployments(activeRepoRoot);
+  };
+
+  const handleDeleteThread = (id: string) => {
+    setThreads((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeThreadId === id) {
+        setActiveThreadId(next[0]?.id ?? "");
+      }
+      return next;
+    });
+    setView("folders");
+    flash("Chat deleted");
+  };
+
+  const handleTogglePinProject = (path: string) => {
+    const norm = path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const exists = prefs.pinnedProjects.some(
+      (p) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === norm,
+    );
+    const next = exists
+      ? prefs.pinnedProjects.filter(
+          (p) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() !== norm,
+        )
+      : [...prefs.pinnedProjects, path];
+    onPrefsChange({ ...prefs, pinnedProjects: next });
+  };
+
+  const handleHideProject = (path: string) => {
+    const norm = path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    if (
+      prefs.hiddenProjects.some(
+        (p) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === norm,
+      )
+    ) {
+      return;
+    }
+    onPrefsChange({ ...prefs, hiddenProjects: [...prefs.hiddenProjects, path] });
+    flash("Project hidden · restore in Settings → Rail");
+  };
+
+  const handleRestoreProject = (path: string) => {
+    onPrefsChange({
+      ...prefs,
+      hiddenProjects: prefs.hiddenProjects.filter((p) => p !== path),
+    });
+  };
+
+  const handleLaunchSwarmHandoff = (handoff: SwarmHandoffInfo) => {
+    const candidate = handoff.toAgent.toLowerCase();
+    const matched = targetOptions.find((t) => t.toLowerCase() === candidate) ?? chatTarget;
+    const cwd = handoff.projectPath || activeRepoRoot || undefined;
+    if (cwd) setActiveRepoRoot(cwd);
+    const prompt = handoff.verifyCmd
+      ? `${handoff.spec}\n\nVerify with: ${handoff.verifyCmd}`
+      : handoff.spec;
+    void dispatchMessage(prompt, matched, cwd, undefined, true, defaultPolicy, true);
+  };
+
+  const handleConnectRepoMcp = () => {
+    if (!activeRepoRoot) {
+      flash("Select a project folder first.");
+      return;
+    }
+    void connectRepoMcp(activeRepoRoot).then((res) => {
+      if (res.ok) {
+        setRepoMcpConnected(true);
+        flash(`Connected ${folderName(activeRepoRoot)} (.mcp.json)`);
+      } else {
+        flash(res.error);
+      }
+    });
+  };
+
+  useEffect(() => {
+    saveSwarmMissions(missions);
+  }, [missions]);
+
+  const launchMissionWorkerInternal = useCallback(
+    async (mission: SwarmMission, worker: SwarmWorker, priorOutput?: string) => {
+      let cwd = worker.worktreePath ?? mission.projectPath ?? activeRepoRoot ?? undefined;
+      if (mission.isolateWorktrees && mission.projectPath && !worker.worktreePath && worker.afterWorkerId === null) {
+        const idx = mission.workers.findIndex((w) => w.id === worker.id);
+        if (idx > 0) {
+          const slug = `swarm-${mission.id.slice(-5)}-${worker.role.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 18)}`;
+          const wt = await createGitWorktree(mission.projectPath, slug);
+          if (wt.ok) {
+            cwd = wt.worktree.path;
+          }
+        }
+      }
+      const notesSummary = swarm.notes
+        .slice(0, 5)
+        .map((n) => `[${n.kind}] ${n.authorAgent}: ${n.body}`)
+        .join("\n");
+      const threadId = crypto.randomUUID();
+      const stub: ChatThread = {
+        id: threadId,
+        title: `${mission.title} · ${worker.role}`,
+        target: worker.agent,
+        cwd,
+        messages: [],
+      };
+      setMissions((prev) =>
+        prev.map((m) =>
+          m.id !== mission.id
+            ? m
+            : {
+                ...m,
+                workers: m.workers.map((w) =>
+                  w.id === worker.id
+                    ? { ...w, threadId, worktreePath: cwd, status: "running" }
+                    : w,
+                ),
+              },
+        ),
+      );
+      const prompt = buildWorkerPrompt(mission, worker, priorOutput, notesSummary);
+      void dispatchMessage(prompt, worker.agent, cwd, stub, false, defaultPolicy, false);
+    },
+    [activeRepoRoot, swarm.notes],
+  );
+
+  // Sync linked thread statuses into Swarm Missions & auto-chain dependencies in Autonomous mode.
+  useEffect(() => {
+    if (missions.length === 0) return;
+    const toAutoLaunch: Array<{ mission: SwarmMission; worker: SwarmWorker; priorOutput: string }> = [];
+    let changed = false;
+
+    const nextMissions = missions.map((m) => {
+      let missionChanged = false;
+      const updatedWorkers = m.workers.map((w) => {
+        if (!w.threadId) return w;
+        const thread = threads.find((t) => t.id === w.threadId);
+        if (!thread?.state) return w;
+        const mapped: WorkerStatus =
+          thread.state === "running"
+            ? "running"
+            : thread.state === "question"
+              ? "question"
+              : thread.state === "complete"
+                ? "complete"
+                : thread.state === "failure"
+                  ? "failed"
+                  : thread.state === "stopped"
+                    ? "stopped"
+                    : w.status;
+        if (mapped !== w.status) {
+          missionChanged = true;
+          return { ...w, status: mapped };
+        }
+        return w;
+      });
+      const updatedMission = missionChanged ? { ...m, workers: updatedWorkers } : m;
+      if (missionChanged) changed = true;
+
+      if (swarm.mode === "autonomous") {
+        for (const w of updatedWorkers) {
+          if (w.status === "queued" && w.afterWorkerId) {
+            const dep = updatedWorkers.find((d) => d.id === w.afterWorkerId);
+            if (dep?.status === "complete") {
+              const depThread = dep.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
+              const priorOutput = depThread?.messages[depThread.messages.length - 1]?.text ?? "";
+              toAutoLaunch.push({ mission: updatedMission, worker: w, priorOutput });
+            }
+          }
+        }
+      }
+      return updatedMission;
+    });
+
+    if (changed) {
+      setMissions(nextMissions);
+    }
+    for (const item of toAutoLaunch) {
+      void launchMissionWorkerInternal(item.mission, item.worker, item.priorOutput);
+    }
+  }, [threads, swarm.mode]);
+
+  const handleCreateMission = (draft: SwarmMissionDraft) => {
+    const missionId = `msn-${Date.now()}`;
+    const workers: SwarmWorker[] = draft.workers.map((wd) => ({
+      id: wd.id,
+      role: wd.role,
+      agent: wd.agent,
+      task: wd.task,
+      files: wd.filesText
+        .split(",")
+        .map((f) => f.trim())
+        .filter(Boolean),
+      afterWorkerId: wd.afterWorkerId,
+      useWorktree: draft.isolateWorktrees,
+      status: "queued",
+    }));
+    const mission: SwarmMission = {
+      id: missionId,
+      title: draft.goal.slice(0, 56),
+      goal: draft.goal,
+      projectPath: activeRepoRoot,
+      isolateWorktrees: draft.isolateWorktrees,
+      verifyCmd: draft.verifyCmd,
+      createdAtMs: Date.now(),
+      workers,
+    };
+    setMissions((prev) => [mission, ...prev]);
+    const roster = workers.map((w) => `${w.role} (${w.agent})`).join(", ");
+    void postSwarmNote(
+      activeRepoRoot ?? "",
+      "human",
+      "decision",
+      `Swarm mission started: ${mission.title} — [${roster}]`,
+    ).then(() => refreshSwarm());
+
+    const initial = workers.filter((w) => w.afterWorkerId === null);
+    for (const w of initial) {
+      void launchMissionWorkerInternal(mission, w);
+    }
+    flash(`Launched swarm (${initial.length} started, ${workers.length - initial.length} queued)`);
+  };
+
+  const handleStartMissionWorker = (missionId: string, workerId: string) => {
+    const mission = missions.find((m) => m.id === missionId);
+    const worker = mission?.workers.find((w) => w.id === workerId);
+    if (!mission || !worker) return;
+    const dep = worker.afterWorkerId
+      ? mission.workers.find((w) => w.id === worker.afterWorkerId)
+      : undefined;
+    const depThread = dep?.threadId ? threads.find((t) => t.id === dep.threadId) : undefined;
+    const priorOutput = depThread?.messages[depThread.messages.length - 1]?.text ?? "";
+    void launchMissionWorkerInternal(mission, worker, priorOutput);
+  };
+
+  const handleStopMission = (missionId: string) => {
+    const mission = missions.find((m) => m.id === missionId);
+    if (!mission) return;
+    for (const w of mission.workers) {
+      if (w.status === "running" && w.threadId) void stop(w.threadId);
+    }
+    flash("Stopping swarm workers…");
+  };
+
+  const handleDismissMission = (missionId: string) => {
+    setMissions((prev) => prev.filter((m) => m.id !== missionId));
+  };
+
+  const handleRunProjectScript = (script: ProjectScriptInfo) => {
+    if (!activeRepoRoot) {
+      flash("Select a project folder first.");
+      return;
+    }
+    if (script.kind === "server") {
+      void launchProjectScript(activeRepoRoot, script.name).then((res) => {
+        flash(res.ok ? res.message : res.error);
+        if (res.ok) window.setTimeout(() => void refreshDeployments(activeRepoRoot), 2500);
+      });
+      return;
+    }
+    setScriptRunning(script.name);
+    setScriptResult(null);
+    void runQuickCommand(script.command, "shell", activeRepoRoot).then((res) => {
+      setScriptRunning(null);
+      if (res.ok) {
+        const out = (res.result.stdout || res.result.stderr || "").trim().slice(0, 600);
+        setScriptResult({ name: script.name, ok: res.result.ok, output: out });
+        flash(res.result.ok ? `${script.name} passed` : `${script.name} failed`);
+      } else {
+        setScriptResult({ name: script.name, ok: false, output: res.error });
+        flash(res.error);
+      }
+    });
   };
 
   const activeProjectName = activeRepoRoot
@@ -1230,6 +1560,8 @@ export function CommandRail({
           ? `Replying to ${chatTarget} · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} · ${activeThread.title}`
           : `New ${chatTarget} chat · ${activeThread.cwd ? folderName(activeThread.cwd) : activeProjectName} (switching from ${activeThread.target})`
         : `New ${chatTarget} chat · ${activeProjectName}`;
+
+  const supportsThinking = chatTarget === "codex" || chatTarget === "antigravity";
 
   const runtimeActiveCount =
     (deployments?.localPorts.length ?? activity?.listeningPorts.length ?? 0) +
@@ -1284,33 +1616,22 @@ export function CommandRail({
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            aria-label="Runtime & deploys"
-            aria-pressed={panel === "runtime"}
-            title="Servers, Docker & CI"
-            onClick={openRuntime}
-            className={cn("connections-button", panel === "runtime" && theme.accentText)}
-          >
-            <Icon name="cloud" className="size-4" />
-            {runtimeActiveCount > 0 ? <span /> : null}
-          </button>
-          <button
-            type="button"
             aria-label="Connections"
             aria-pressed={panel === "tools"}
             title="Connections"
             onClick={openTools}
-            className={cn("connections-button", panel === "tools" && theme.accentText)}
+            className="fd-icon-btn"
           >
-            <Icon name="plug" className="size-4" />
-            {tools.inventory.running.length > 0 ? <span /> : null}
+            <Icon name="plug" className="h-4 w-4" />
           </button>
           {mode === "rail" && onTogglePin ? (
             <button
               type="button"
               aria-label={pinned ? "Unpin rail" : "Pin rail open"}
+              aria-pressed={pinned}
               title={pinned ? "Unpin rail" : "Pin open"}
               onClick={onTogglePin}
-              className={cn("rounded p-1 transition-colors", theme.hoverBg, pinned ? theme.accentText : theme.mutedCls)}
+              className="fd-icon-btn"
             >
               <Icon name="pin" className="h-3.5 w-3.5" />
             </button>
@@ -1322,12 +1643,18 @@ export function CommandRail({
               title="Pop out"
               onClick={() => {
                 if (isTauriRuntime()) {
-                  void openPopoutWindow(panel === "runtime" ? "deploy" : view === "chat" ? "chats" : "projects").then(() =>
-                    onClose?.(),
-                  );
+                  const targetTab =
+                    view === "swarm"
+                      ? "swarm"
+                      : view === "runtime"
+                        ? "runtime"
+                        : view === "chat"
+                          ? "chats"
+                          : "projects";
+                  void openPopoutWindow(targetTab).then(() => onClose?.());
                 }
               }}
-              className={cn("rounded p-1 transition-colors", theme.hoverBg, theme.mutedCls)}
+              className="fd-icon-btn"
             >
               <Icon name="externalLink" className="h-3.5 w-3.5" />
             </button>
@@ -1335,13 +1662,14 @@ export function CommandRail({
             <button
               type="button"
               aria-label={popoutOnTop ? "Disable always on top" : "Pin window on top"}
+              aria-pressed={popoutOnTop}
               title={popoutOnTop ? "Always on top: on" : "Always on top: off"}
               onClick={() => {
                 const next = !popoutOnTop;
                 setPopoutOnTop(next);
                 void setPopoutAlwaysOnTop(next);
               }}
-              className={cn("rounded p-1 transition-colors", theme.hoverBg, popoutOnTop ? theme.accentText : theme.mutedCls)}
+              className="fd-icon-btn"
             >
               <Icon name="pin" className="h-3.5 w-3.5" />
             </button>
@@ -1353,9 +1681,10 @@ export function CommandRail({
             title="Settings"
             onClick={() => {
               setPanel(null);
+              setSettingsTab("rail");
               setSettingsOpen((o) => !o);
             }}
-            className={cn("rounded p-1 transition-colors", theme.hoverBg, settingsOpen ? theme.accentText : theme.mutedCls)}
+            className="fd-icon-btn"
           >
             <Icon name="settings" className="h-3.5 w-3.5" />
           </button>
@@ -1364,7 +1693,7 @@ export function CommandRail({
               type="button"
               aria-label="Collapse rail"
               onClick={onClose}
-              className={cn("rounded p-1 transition-colors", theme.hoverBg, theme.mutedCls)}
+              className="fd-icon-btn"
             >
               <Icon name="x" className="h-3.5 w-3.5" />
             </button>
@@ -1383,7 +1712,12 @@ export function CommandRail({
           tools={tools}
           draft={activeDraft}
           back={() => setPanel(null)}
-          github={() => setPanel("runtime")}
+          github={openRuntime}
+          onManageAgents={() => {
+            setPanel(null);
+            setSettingsTab("agents");
+            setSettingsOpen(true);
+          }}
           select={(target) => {
             setChatTarget(target);
             setPanel(null);
@@ -1418,62 +1752,26 @@ export function CommandRail({
             flash("Draft prepared. Check the destination before sending.");
           }}
         />
-      ) : panel === "runtime" ? (
-        <RuntimePanel
-          theme={theme}
-          threads={threads}
-          recentEvents={activity?.recentEvents ?? []}
-          terminalTasks={activity?.terminalTasks ?? []}
-          auditEntries={swarm.audit}
-          deployments={deployments}
-          fallbackPorts={activity?.listeningPorts ?? []}
-          fallbackContainers={activity?.dockerContainers ?? []}
-          onBack={() => setPanel(null)}
-          onOpenThread={openThread}
-          onRefreshDeployments={() => {
-            void refreshDeployments(activeRepoRoot);
-            void refreshSwarm();
-          }}
-          onOpenExternal={(url) => void openExternalUrlNative(url)}
-          onOpenLocal={(url) => void openLocalUrlNative(url)}
-          onKillPort={(pid, port) => {
-            void (async () => {
-              const res = await killProcessNative(pid);
-              flash(res.ok ? `Closed :${port}` : (res.error ?? "Failed"));
-              void refreshDeployments(activeRepoRoot);
-            })();
-          }}
-          onDockerAction={(name, action) => {
-            void (async () => {
-              const res = await runDockerAction(name, action);
-              flash(res.ok ? `${action}ed ${name}` : (res.error ?? "Failed"));
-              void refreshDeployments(activeRepoRoot);
-            })();
-          }}
-          onExportAudit={(format) => {
-            void (async () => {
-              const res = await exportSwarmAudit(format);
-              if (!res.ok) {
-                flash(res.error);
-                return;
-              }
-              try {
-                await navigator.clipboard.writeText(res.data);
-                flash(`Copied ${format.toUpperCase()} audit export`);
-              } catch {
-                flash(`Prepared ${format.toUpperCase()} audit (${res.data.length} chars)`);
-              }
-            })();
-          }}
-        />
       ) : settingsOpen ? (
         <SettingsPanel
           mode={mode}
           theme={theme}
           prefs={prefs}
+          tools={tools}
+          initialTab={settingsTab}
           onPatchConfig={patchConfig}
           onToggleChatbox={() => onPrefsChange({ ...prefs, showChatbox: !showChatbox })}
-          onOpenTools={openTools}
+          onToggleAutoExpand={() =>
+            onPrefsChange({ ...prefs, autoExpandOnQuestion: !prefs.autoExpandOnQuestion })
+          }
+          onRestoreProject={handleRestoreProject}
+          onSelectAgent={(target) => {
+            selectChatTarget(target);
+            setSettingsOpen(false);
+            setView("chat");
+            window.requestAnimationFrame(() => composer.current?.focus());
+            flash(`${target} selected`);
+          }}
           onBack={() => setSettingsOpen(false)}
           shortcut={shortcut}
           onChangeShortcut={(v) => void changeShortcut(v)}
@@ -1487,6 +1785,16 @@ export function CommandRail({
             setNotifications(v);
             localStorage.setItem("fd.notify", v ? "on" : "off");
           }}
+          largeText={largeText}
+          onChangeLargeText={(v) => {
+            setLargeText(v);
+            localStorage.setItem("fd.largeChat", String(v));
+          }}
+          enterSend={enterSend}
+          onChangeEnterSend={(v) => {
+            setEnterSend(v);
+            localStorage.setItem("fd.enterSend", String(v));
+          }}
           customSources={customSources}
           onSaveCustomSources={(next) => {
             setCustomSources(next);
@@ -1496,57 +1804,47 @@ export function CommandRail({
         />
       ) : (
         <>
-          {/* Clean 3-view top switcher: Projects (home) · Swarm · Audit */}
-          <nav
-            aria-label="Primary views"
-            className={cn("flex shrink-0 items-center border-b px-2", theme.borderCls)}
-          >
-            <button
-              type="button"
-              data-testid="view-projects"
-              aria-current={panel === null && view !== "swarm" ? "page" : undefined}
-              onClick={() => {
-                setPanel(null);
-                setView("folders");
-              }}
-              className={cn(
-                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
-                panel === null && view !== "swarm" ? theme.accentText : theme.mutedCls,
-                theme.hoverBg,
-              )}
-            >
-              Projects
-            </button>
-            <button
-              type="button"
-              data-testid="view-swarm"
-              aria-current={view === "swarm" ? "page" : undefined}
-              onClick={() => {
-                setPanel(null);
-                setView("swarm");
-                void refreshSwarm();
-              }}
-              className={cn(
-                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
-                view === "swarm" ? theme.accentText : theme.mutedCls,
-                theme.hoverBg,
-              )}
-            >
-              Swarm{swarm.locks.length > 0 ? ` (${swarm.locks.length})` : ""}
-            </button>
-            <button
-              type="button"
-              data-testid="view-audit"
-              onClick={openRuntime}
-              className={cn(
-                "relative flex-1 py-1.5 text-center text-[12px] font-medium transition-colors",
-                theme.mutedCls,
-                theme.hoverBg,
-              )}
-            >
-              Audit{runtimeActiveCount > 0 ? ` (${runtimeActiveCount})` : ""}
-            </button>
-          </nav>
+          {/* Unified persistent 3-pill navigation: Projects · Swarm · Runtime */}
+          <div className="shrink-0 px-3 pt-2 pb-1">
+            <nav aria-label="Primary views" className="fd-seg-track">
+              <button
+                type="button"
+                data-testid="view-projects"
+                aria-current={panel === null && (view === "folders" || view === "chat") ? "page" : undefined}
+                onClick={() => {
+                  setPanel(null);
+                  setView("folders");
+                }}
+                className="fd-seg-item"
+              >
+                Projects
+              </button>
+              <button
+                type="button"
+                data-testid="view-swarm"
+                aria-current={panel === null && view === "swarm" ? "page" : undefined}
+                onClick={() => {
+                  setPanel(null);
+                  setView("swarm");
+                  void refreshSwarm();
+                }}
+                className="fd-seg-item"
+              >
+                <span>Swarm</span>
+                {swarm.locks.length > 0 ? <span className="fd-seg-count">{swarm.locks.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                data-testid="view-runtime"
+                aria-current={panel === null && view === "runtime" ? "page" : undefined}
+                onClick={openRuntime}
+                className="fd-seg-item"
+              >
+                <span>Runtime</span>
+                {runtimeActiveCount > 0 ? <span className="fd-seg-count">{runtimeActiveCount}</span> : null}
+              </button>
+            </nav>
+          </div>
 
           {/* Option C Focus-Locked Attention Queue Bar (only visible when ≥1 item waits) */}
           <AttentionQueue
@@ -1559,7 +1857,10 @@ export function CommandRail({
             busyKey={busyKey}
             onResolvePermission={(q, approved) => void handleResolve(q, approved)}
             onReplyThread={(t, answer) => {
-              if (!t.session) return;
+              if (!t.session) {
+                flash("This chat has no resumable session yet — open it to send a new message.");
+                return;
+              }
               setDraft(`thread:${t.id}`, "");
               if (t.cwd) setActiveRepoRoot(t.cwd);
               void dispatchMessage(answer, t.target, t.cwd, t, false, defaultPolicy, false);
@@ -1618,12 +1919,25 @@ export function CommandRail({
               <SwarmPanel
                 theme={theme}
                 snapshot={swarm}
+                missions={missions}
                 activeRepoRoot={activeRepoRoot}
+                repoConnected={repoMcpConnected}
+                installedAgents={installed}
+                targetOptions={targetOptions}
+                onConnectRepo={handleConnectRepoMcp}
+                onCreateMission={handleCreateMission}
+                onStartMissionWorker={handleStartMissionWorker}
+                onOpenMissionWorkerChat={(threadId) => {
+                  const found = threads.find((t) => t.id === threadId);
+                  if (found) openThread(found);
+                }}
+                onStopMission={handleStopMission}
+                onDismissMission={handleDismissMission}
                 onSetMode={(nextMode) => {
                   void setSwarmMode(nextMode).then((res) => {
                     if (res.ok) {
                       setSwarm((prev) => ({ ...prev, mode: res.mode }));
-                      flash(res.mode === "autonomous" ? "Swarm: Autonomous (AFK)" : "Swarm: In-the-Loop");
+                      flash(res.mode === "autonomous" ? "Swarm: Autonomous (AFK)" : "Swarm: Ask me first");
                     } else {
                       flash(res.error);
                     }
@@ -1648,7 +1962,72 @@ export function CommandRail({
                     }
                   });
                 }}
+                onLaunchSwarmHandoff={handleLaunchSwarmHandoff}
                 onFlash={flash}
+              />
+            ) : view === "runtime" ? (
+              <RuntimePanel
+                theme={theme}
+                activeRepoRoot={activeRepoRoot}
+                projectScripts={projectScripts}
+                scriptRunning={scriptRunning}
+                scriptResult={scriptResult}
+                onRunProjectScript={handleRunProjectScript}
+                threads={threads}
+                recentEvents={activity?.recentEvents ?? []}
+                auditEntries={swarm.audit}
+                deployments={deployments}
+                fallbackPorts={activity?.listeningPorts ?? []}
+                fallbackContainers={activity?.dockerContainers ?? []}
+                onOpenThread={openThread}
+                onRefreshDeployments={() => {
+                  void refreshDeployments(activeRepoRoot);
+                  void refreshSwarm();
+                }}
+                onOpenExternal={(url) => void openExternalUrlNative(url)}
+                onOpenLocal={(url) => void openLocalUrlNative(url)}
+                onKillPort={(pid, port) => {
+                  void (async () => {
+                    const res = await killProcessNative(pid);
+                    flash(res.ok ? `Closed :${port}` : (res.error ?? "Failed"));
+                    void refreshDeployments(activeRepoRoot);
+                  })();
+                }}
+                onDockerAction={(name, action) => {
+                  void (async () => {
+                    const res = await runDockerAction(name, action);
+                    flash(res.ok ? `${action}ed ${name}` : (res.error ?? "Failed"));
+                    void refreshDeployments(activeRepoRoot);
+                  })();
+                }}
+                onExportAudit={(format, download) => {
+                  void (async () => {
+                    const res = await exportSwarmAudit(format);
+                    if (!res.ok) {
+                      flash(res.error);
+                      return;
+                    }
+                    if (download) {
+                      const blob = new Blob([res.data], {
+                        type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `formadeck-audit.${format}`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      flash(`Downloaded formadeck-audit.${format}`);
+                      return;
+                    }
+                    try {
+                      await navigator.clipboard.writeText(res.data);
+                      flash(`Copied ${format.toUpperCase()} audit export`);
+                    } catch {
+                      flash(`Prepared ${format.toUpperCase()} audit (${res.data.length} chars)`);
+                    }
+                  })();
+                }}
               />
             ) : view === "chat" ? (
               <ChatDetailView
@@ -1665,6 +2044,7 @@ export function CommandRail({
                   setSelectedSession(null);
                 }}
                 onNewThread={() => handleNewThread(chatTarget, activeThread?.cwd ?? activeRepoRoot)}
+                onDeleteThread={handleDeleteThread}
                 onStopRun={(id) => void stop(id)}
                 onResumeExternal={(s) => {
                   makeThreadFromExternal(s);
@@ -1677,14 +2057,18 @@ export function CommandRail({
               <FolderTreeView
                 theme={theme}
                 projects={projects}
+                pinnedProjects={prefs.pinnedProjects}
+                hiddenProjects={prefs.hiddenProjects}
+                onTogglePinProject={handleTogglePinProject}
+                onHideProject={handleHideProject}
                 activeRepoRoot={activeRepoRoot}
                 gitDetails={gitDetails}
                 threads={threads}
                 syncedSessions={syncedSessions}
                 dismissedExternal={dismissedExternal}
                 expandedFolders={expandedFolders}
-                onToggleFolder={(id, path) => {
-                  setExpandedFolders((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
+                onToggleFolder={(id, path, currentlyExpanded) => {
+                  setExpandedFolders((prev) => ({ ...prev, [id]: !currentlyExpanded }));
                   if (path) setActiveRepoRoot(path);
                 }}
                 onSelectRepo={(path) => setActiveRepoRoot(path)}
@@ -1696,6 +2080,7 @@ export function CommandRail({
                   void refreshProjects();
                   void refreshGit(activeRepoRoot);
                 }}
+                targetOptions={targetOptions}
                 showSpawn={showSpawn}
                 onToggleSpawn={(folderPath) => {
                   if (folderPath) setActiveRepoRoot(folderPath);
@@ -1772,8 +2157,8 @@ export function CommandRail({
             </div>
           ) : null}
 
-          {/* Context-locked persistent bottom composer */}
-          {showChatbox ? (
+          {/* Context-locked persistent bottom composer (shown only on Projects & Chat) */}
+          {showChatbox && (view === "folders" || view === "chat") ? (
             <form
               className="composer"
               onDragOver={(e) => {
@@ -1812,76 +2197,7 @@ export function CommandRail({
                   void dispatchMessage(msg, chatTarget, cwd, activeThread, false, defaultPolicy, true, atts);
                 }
               }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && chatSettings) {
-                  e.preventDefault();
-                  setChatSettings(false);
-                }
-              }}
             >
-              {chatSettings ? (
-                <section className="chat-options" aria-label="Chat preferences">
-                  <div className="flex items-center justify-between">
-                    <strong>Local agents</strong>
-                    <button type="button" onClick={scan}>
-                      Rescan
-                    </button>
-                  </div>
-                  {TARGET_OPTIONS.filter((a) => a !== "shell").map((agent) => (
-                    <button
-                      className="connection"
-                      key={agent}
-                      type="button"
-                      disabled={!installed.includes(agent) || chatSending}
-                      onClick={() => {
-                        selectChatTarget(agent);
-                        setChatSettings(false);
-                        flash(`${agent} selected. Send a prompt to verify login.`);
-                      }}
-                    >
-                      <span>{agent}</span>
-                      <small>
-                        {!installed.includes(agent)
-                          ? "Not found"
-                          : chatTarget === agent
-                            ? "Selected"
-                            : "Connect"}
-                      </small>
-                    </button>
-                  ))}
-                  <button type="button" className="link-action" onClick={openTools}>
-                    All connections &amp; custom apps →
-                  </button>
-                  <strong className="mt-3 block">Chat settings</strong>
-                  <label>
-                    Large chat text
-                    <input
-                      type="checkbox"
-                      checked={largeText}
-                      onChange={(e) => {
-                        setLargeText(e.target.checked);
-                        localStorage.setItem("fd.largeChat", String(e.target.checked));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Enter to send prompts
-                    <input
-                      type="checkbox"
-                      checked={enterSend}
-                      onChange={(e) => {
-                        setEnterSend(e.target.checked);
-                        localStorage.setItem("fd.enterSend", String(e.target.checked));
-                      }}
-                    />
-                  </label>
-                  <p>
-                    {chatTarget === "shell"
-                      ? "Shell runs local commands. Use the arrow to execute."
-                      : "Install and sign in to the selected CLI locally. Each chat keeps its own draft."}
-                  </p>
-                </section>
-              ) : null}
 
               <div
                 data-testid="composer-context"
@@ -2008,24 +2324,24 @@ export function CommandRail({
                 </div>
               ) : null}
 
-              <div className="tools flex-wrap">
-                {view === "chat" && activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
-                  <strong className="text-amber-400">Write</strong>
-                ) : null}
-                <select
-                  aria-label="Target agent"
-                  disabled={chatSending || Boolean(view === "chat" && selectedSession)}
-                  value={chatTarget}
-                  onChange={(e) => selectChatTarget(e.target.value as QuickCommandTarget)}
-                >
-                  {targetOptions.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-                {chatTarget !== "shell" ? (
-                  <>
+              <div className="tools">
+                <div className="tools-left">
+                  {view === "chat" && activeThread?.target === chatTarget && activeThread?.policy?.writable ? (
+                    <span className="fd-tag-pill shrink-0" style={{ color: "var(--fd-warn)" }}>Write</span>
+                  ) : null}
+                  <select
+                    aria-label="Target agent"
+                    disabled={chatSending || Boolean(view === "chat" && selectedSession)}
+                    value={chatTarget}
+                    onChange={(e) => selectChatTarget(e.target.value as QuickCommandTarget)}
+                  >
+                    {targetOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                  {chatTarget !== "shell" ? (
                     <select
                       aria-label="Model"
                       disabled={chatSending}
@@ -2046,6 +2362,8 @@ export function CommandRail({
                         </option>
                       ))}
                     </select>
+                  ) : null}
+                  {supportsThinking ? (
                     <select
                       aria-label="Thinking level"
                       disabled={chatSending}
@@ -2062,33 +2380,28 @@ export function CommandRail({
                       <option value="high">High</option>
                       <option value="xhigh">XHigh</option>
                     </select>
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  aria-label="Attach image"
-                  title="Attach image (or paste / drop)"
-                  disabled={chatSending || chatTarget === "shell"}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Icon name="image" className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Chat settings"
-                  title="Chat settings"
-                  aria-expanded={chatSettings}
-                  onClick={() => setChatSettings((v) => !v)}
-                >
-                  <Icon name="settings" className="size-4" />
-                </button>
-                <button
-                  type="submit"
-                  aria-label={chatTarget === "shell" ? "Run command" : "Send message"}
-                  disabled={chatSending || (!activeDraft.trim() && activeAttachments.length === 0)}
-                >
-                  <Icon name="send" className="size-4" />
-                </button>
+                  ) : null}
+                </div>
+                <div className="tools-right">
+                  <button
+                    type="button"
+                    aria-label="Attach image"
+                    title="Attach image (or paste / drop)"
+                    disabled={chatSending || chatTarget === "shell"}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="fd-icon-btn h-7 w-7"
+                  >
+                    <Icon name="paperclip" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="submit"
+                    aria-label={chatTarget === "shell" ? "Run command" : "Send message"}
+                    disabled={chatSending || (!activeDraft.trim() && activeAttachments.length === 0)}
+                    className="composer-send-btn"
+                  >
+                    <Icon name="arrowUp" className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  </button>
+                </div>
               </div>
             </form>
           ) : null}

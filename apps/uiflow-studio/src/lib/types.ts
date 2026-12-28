@@ -1,4 +1,4 @@
-export type RailTabId = "projects" | "chats" | "tasks" | "deploy";
+export type RailTabId = "projects" | "chats" | "tasks" | "swarm" | "runtime" | "deploy";
 export type RailSide = "left" | "right";
 export type RailTrigger = "hover" | "click";
 export type RailHandleStyle = "minimal" | "strip";
@@ -17,7 +17,9 @@ export interface RailPreferences {
   config: EdgeRailConfig;
   visibleTabs: Record<RailTabId, boolean>;
   showChatbox: boolean;
+  autoExpandOnQuestion: boolean;
   pinnedProjects: string[];
+  hiddenProjects: string[];
 }
 
 export const RAIL_PREFS_STORAGE_KEY = "formadeck.railPrefs.v1";
@@ -37,10 +39,14 @@ export const DEFAULT_RAIL_PREFS: RailPreferences = {
     projects: true,
     chats: true,
     tasks: true,
+    swarm: true,
+    runtime: true,
     deploy: true,
   },
   showChatbox: true,
+  autoExpandOnQuestion: true,
   pinnedProjects: [],
+  hiddenProjects: [],
 };
 
 export function loadRailPreferences(): RailPreferences {
@@ -70,11 +76,17 @@ export function loadRailPreferences(): RailPreferences {
         projects: tabs.projects !== false,
         chats: tabs.chats !== false,
         tasks: tabs.tasks !== false,
+        swarm: tabs.swarm !== false,
+        runtime: tabs.runtime !== false,
         deploy: tabs.deploy !== false,
       },
       showChatbox: parsed.showChatbox !== false,
+      autoExpandOnQuestion: parsed.autoExpandOnQuestion !== false,
       pinnedProjects: Array.isArray(parsed.pinnedProjects)
         ? parsed.pinnedProjects.filter((p): p is string => typeof p === "string")
+        : [],
+      hiddenProjects: Array.isArray(parsed.hiddenProjects)
+        ? parsed.hiddenProjects.filter((p): p is string => typeof p === "string")
         : [],
     };
   } catch {

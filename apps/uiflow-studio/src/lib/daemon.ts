@@ -518,6 +518,7 @@ export interface SyncedAgentSession {
   summary: string;
   lastMessage: string;
   needsReply: boolean;
+  choices?: string[];
   resumableCli: string | null;
   updatedSecsAgo: number;
   updatedAtMs: number;
@@ -649,6 +650,8 @@ export interface AuditEntryInfo {
 export interface SwarmSnapshot {
   mode: "hitl" | "autonomous";
   endpoint: string;
+  connectedAgents: string[];
+  lastActivityMs: number;
   locks: FileLockInfo[];
   notes: BlackboardNoteInfo[];
   questions: SwarmQuestionInfo[];
@@ -659,12 +662,72 @@ export interface SwarmSnapshot {
 export const EMPTY_SWARM_SNAPSHOT: SwarmSnapshot = {
   mode: "hitl",
   endpoint: "http://127.0.0.1:17779/mcp",
+  connectedAgents: [],
+  lastActivityMs: 0,
   locks: [],
   notes: [],
   questions: [],
   handoffs: [],
   audit: [],
 };
+
+export interface ProjectScriptInfo {
+  name: string;
+  command: string;
+  kind: "server" | "check";
+}
+
+export async function isRepoMcpConnected(repoRoot: string | null): Promise<boolean> {
+  if (!isTauriRuntime() || !repoRoot?.trim()) return false;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean>("uiflow_swarm_repo_connected", { repoRoot });
+  } catch {
+    return false;
+  }
+}
+
+export async function connectRepoMcp(
+  repoRoot: string,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) return { ok: false, error: "Desktop app required to write .mcp.json." };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const path = await invoke<string>("uiflow_swarm_connect_repo", { repoRoot });
+    return { ok: true, path };
+  } catch (err) {
+    return { ok: false, error: toErrorMessage(err, "Failed connecting repo") };
+  }
+}
+
+export async function fetchProjectScripts(
+  repoRoot: string | null,
+): Promise<ProjectScriptInfo[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ProjectScriptInfo[]>("uiflow_list_project_scripts", { repoRoot });
+  } catch {
+    return [];
+  }
+}
+
+export async function launchProjectScript(
+  repoRoot: string,
+  scriptName: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  if (!isTauriRuntime()) return { ok: false, error: "Desktop app required." };
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const message = await invoke<string>("uiflow_launch_project_script", {
+      repoRoot,
+      scriptName,
+    });
+    return { ok: true, message };
+  } catch (err) {
+    return { ok: false, error: toErrorMessage(err, "Failed launching script") };
+  }
+}
 
 export async function fetchSwarmSnapshot(): Promise<SwarmSnapshot> {
   if (!isTauriRuntime()) return EMPTY_SWARM_SNAPSHOT;
@@ -829,6 +892,22 @@ export async function syncProjectRules(
     return { ok: true, count };
   } catch (err) {
     return { ok: false, error: toErrorMessage(err, "Rule sync failed") };
+  }
+}
+
+export async function getProjectPolicy(repoRoot: string): Promise<ProjectPolicy> {
+  const fallback: ProjectPolicy = {
+    profile: "safe-edit",
+    maxRuntimeSecs: 600,
+    spendCapUsd: 5,
+    allowShell: true,
+  };
+  if (!isTauriRuntime() || !repoRoot.trim()) return fallback;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<ProjectPolicy>("uiflow_governance_get_policy", { repoRoot });
+  } catch {
+    return fallback;
   }
 }
 

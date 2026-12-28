@@ -4,7 +4,14 @@ import { getRailConfig } from "../lib/daemon";
 import { loadRailPreferences, saveRailPreferences, type RailPreferences, type RailTabId } from "../lib/types";
 
 function isValidTab(value: unknown): value is RailTabId {
-  return value === "projects" || value === "chats" || value === "tasks" || value === "deploy";
+  return (
+    value === "projects" ||
+    value === "chats" ||
+    value === "tasks" ||
+    value === "swarm" ||
+    value === "runtime" ||
+    value === "deploy"
+  );
 }
 
 export function PopoutOrchestratorWindow() {

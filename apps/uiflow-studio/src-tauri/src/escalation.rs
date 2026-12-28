@@ -162,9 +162,47 @@ Write-Output 'ok'
     }
 }
 
+pub fn should_dispatch(cfg: &EscalationConfig, kind: &str) -> bool {
+    if !cfg.enabled || cfg.webhook_url.trim().is_empty() {
+        return false;
+    }
+    match kind {
+        "approval" => cfg.notify_approvals,
+        "question" => cfg.notify_questions,
+        "failure" => cfg.notify_failures,
+        _ => true,
+    }
+}
+
+pub fn dispatch_if_enabled(kind: &str, title: &str, body: &str, project: &str) {
+    let cfg = load_config();
+    if !should_dispatch(&cfg, kind) || !crate::licensing::has_feature("remote_escalation") {
+        return;
+    }
+    let kind = kind.to_string();
+    let title = title.to_string();
+    let body = body.to_string();
+    let project = project.to_string();
+    std::thread::spawn(move || {
+        let _ = send_remote_escalation(&kind, &title, &body, &project);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gates_automatic_dispatch_by_enabled_and_event_kind() {
+        let mut cfg = EscalationConfig::default();
+        cfg.webhook_url = "https://hooks.slack.com/services/T0/B0/XX".into();
+        assert!(!should_dispatch(&cfg, "question"));
+        cfg.enabled = true;
+        cfg.notify_questions = false;
+        assert!(!should_dispatch(&cfg, "question"));
+        assert!(should_dispatch(&cfg, "approval"));
+        assert!(should_dispatch(&cfg, "failure"));
+    }
 
     #[test]
     fn validates_https_webhook_urls_and_rejects_unsafe_targets() {

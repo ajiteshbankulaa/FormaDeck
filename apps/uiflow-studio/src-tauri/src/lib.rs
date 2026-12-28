@@ -345,7 +345,37 @@ fn uiflow_swarm_export_audit(
     hub: tauri::State<'_, swarm::SwarmHub>,
     format: String,
 ) -> Result<String, String> {
+    if format.trim().eq_ignore_ascii_case("csv") {
+        licensing::require_feature("compliance_audit_export", "Team")?;
+    }
     hub.export_audit(&format)
+}
+
+#[tauri::command]
+fn uiflow_swarm_connect_repo(repo_root: String) -> Result<String, String> {
+    swarm::connect_repo_mcp(&repo_root)
+}
+
+#[tauri::command]
+fn uiflow_swarm_repo_connected(repo_root: String) -> bool {
+    swarm::is_repo_mcp_connected(&repo_root)
+}
+
+#[tauri::command]
+fn uiflow_list_project_scripts(repo_root: Option<String>) -> Vec<bridge::ProjectScriptInfo> {
+    bridge::detect_project_scripts(repo_root)
+}
+
+#[tauri::command]
+async fn uiflow_launch_project_script(
+    repo_root: String,
+    script_name: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        bridge::launch_project_script_terminal(repo_root, script_name)
+    })
+    .await
+    .map_err(|err| format!("Launch script task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -354,11 +384,17 @@ fn uiflow_governance_scan(repo_root: String) -> Result<governance::ProjectGovern
 }
 
 #[tauri::command]
+fn uiflow_governance_get_policy(repo_root: String) -> governance::ProjectPolicy {
+    governance::get_policy_for_repo(&repo_root)
+}
+
+#[tauri::command]
 fn uiflow_governance_sync_rules(
     repo_root: String,
     source_name: String,
     target_names: Vec<String>,
 ) -> Result<usize, String> {
+    licensing::require_feature("rule_sync", "Pro")?;
     governance::sync_project_rules(&repo_root, &source_name, target_names)
 }
 
@@ -389,6 +425,7 @@ async fn uiflow_escalation_send(
     body: String,
     project: String,
 ) -> Result<String, String> {
+    licensing::require_feature("remote_escalation", "Pro")?;
     tauri::async_runtime::spawn_blocking(move || {
         escalation::send_remote_escalation(&kind, &title, &body, &project)
     })
@@ -528,7 +565,12 @@ pub fn run() {
             uiflow_swarm_dismiss_question,
             uiflow_swarm_verify_task,
             uiflow_swarm_export_audit,
+            uiflow_swarm_connect_repo,
+            uiflow_swarm_repo_connected,
+            uiflow_list_project_scripts,
+            uiflow_launch_project_script,
             uiflow_governance_scan,
+            uiflow_governance_get_policy,
             uiflow_governance_sync_rules,
             uiflow_governance_save_policy,
             uiflow_escalation_get_config,

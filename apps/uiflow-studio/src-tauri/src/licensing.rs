@@ -213,6 +213,20 @@ pub fn activate_license(token: &str) -> Result<EntitlementState, String> {
     })
 }
 
+pub fn has_feature(feature: &str) -> bool {
+    get_entitlements().features.iter().any(|f| f == feature)
+}
+
+pub fn require_feature(feature: &str, tier_label: &str) -> Result<(), String> {
+    if has_feature(feature) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Requires FormaDeck {tier_label} — activate a license in Settings → Alerts & Plan."
+        ))
+    }
+}
+
 pub fn clear_license() -> Result<EntitlementState, String> {
     if let Some(path) = license_path() {
         if path.is_file() {
@@ -270,5 +284,9 @@ mod tests {
         assert!(verify_license_token(&token, "wrong-secret").is_err());
         let tampered = format!("fdlic_v1.{b64}.{}", "0".repeat(64));
         assert!(verify_license_token(&tampered, secret).is_err());
+        assert!(!features_for_tier("free").contains(&"remote_escalation".to_string()));
+        assert!(features_for_tier("pro").contains(&"remote_escalation".to_string()));
+        assert!(features_for_tier("pro").contains(&"rule_sync".to_string()));
+        assert!(!features_for_tier("pro").contains(&"compliance_audit_export".to_string()));
     }
 }

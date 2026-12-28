@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 
 const managed = {
   Codex: "codex", Claude: "claude", "Gemini CLI": "gemini", OpenCode: "opencode",
-  "GitHub Copilot": "copilot", Cursor: "cursor-agent"
+  "GitHub Copilot": "copilot", Cursor: "cursor-agent", Antigravity: "antigravity"
 } as const;
 const builtins = ["Freebuff", ...Object.keys(managed), "VS Code", "GitHub CLI", "GitHub Desktop", "Antigravity", "Windsurf", "Zed"];
 const key = "fd.processWatches";
@@ -58,8 +58,9 @@ type Props = {
   select: (target:QuickCommandTarget) => void;
   back: () => void;
   github: () => void;
+  onManageAgents?: () => void;
 };
-export function Connections({tools,draft,select,back,github}:Props) {
+export function Connections({tools,draft,select,back,github,onManageAgents}:Props) {
   const {inventory,agents,custom,save,scan,busy,problem} = tools;
   const [name,setName] = useState("");
   const [feedback,setFeedback] = useState("");
@@ -73,8 +74,13 @@ export function Connections({tools,draft,select,back,github}:Props) {
     setFeedback((copy ? "Draft copied. " : "") + (res.ok ? "Switched to " + label : res.error || "Window unavailable."));
   };
   return <div className="connections rail-body overflow-y-auto">
-    <div className="between"><button onClick={back}>← Back</button>
-      <button className="link-action" onClick={() => void scan()} disabled={busy}><Icon name="refresh" className="size-4"/>{busy ? "Scanning…" : "Rescan"}</button>
+    <div className="between"><button className="fd-pill py-0.5" onClick={back}>← Back</button>
+      <div className="flex items-center gap-1.5">
+        {onManageAgents ? (
+          <button className="fd-pill py-0.5" onClick={onManageAgents}>Custom agents</button>
+        ) : null}
+        <button className="fd-pill py-0.5" onClick={() => void scan()} disabled={busy}><Icon name="refresh" className="h-3 w-3"/>{busy ? "Scanning…" : "Rescan"}</button>
+      </div>
     </div>
     <h2>Connections</h2>
     <p className="detail">Chat uses your signed-in CLI. For other apps, copy your draft and switch windows to paste it yourself.</p>

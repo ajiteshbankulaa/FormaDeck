@@ -183,6 +183,16 @@ pub fn sync_project_rules(
     Ok(written)
 }
 
+pub fn get_policy_for_repo(repo_root: &str) -> ProjectPolicy {
+    if repo_root.trim().is_empty() {
+        return ProjectPolicy::default();
+    }
+    load_policies()
+        .get(&norm_key(repo_root))
+        .cloned()
+        .unwrap_or_default()
+}
+
 pub fn save_project_policy(repo_root: &str, policy: ProjectPolicy) -> Result<ProjectPolicy, String> {
     let profile = match policy.profile.as_str() {
         "review-only" | "safe-edit" | "autonomous" => policy.profile.clone(),

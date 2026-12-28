@@ -94,15 +94,7 @@ export function App() {
     saveRailPreferences(next);
   };
 
-  const isLight = config.theme === "paper";
-  const isGlass = config.theme === "glass";
   const isLeft = config.side === "left";
-
-  const handleSurface = isLight
-    ? "bg-[#f6f4ef]/95 text-[#1e211d] border-[#dad4c8]"
-    : isGlass
-      ? "bg-[#0d1220]/80 text-[#e9effa] border-white/15 backdrop-blur-2xl"
-      : "bg-[#0c0f15]/95 text-[#e6edf3] border-white/[0.09]";
 
   const signal = attention.failed
     ? "failure"
@@ -157,24 +149,60 @@ export function App() {
       }}
       className={cn(
         "flex shrink-0 flex-col items-center justify-center border transition-colors",
-        handleSurface,
         isLeft ? "rounded-r-md border-l-0" : "rounded-l-md border-r-0",
         "edge min-h-[68px] py-2 gap-1.5",
-        config.handleStyle === "strip" ? "w-[36px]" : "w-[18px]",
+        config.handleStyle === "strip" ? "w-[36px] min-h-[104px]" : "w-[18px]",
       )}
     >
-      {hasAlerts ? <b className="signal-count">{count > 9 ? "9+" : count}</b> : null}
-      <span className="signal-shape" aria-hidden="true">
-        {action === "question" ? "?" : null}
-      </span>
-      <span className="grip" />
-      {secondaryDots.length > 0 ? (
-        <span className="signal-dots" aria-hidden="true">
-          {secondaryDots.slice(0, 3).map((d) => (
-            <span key={d.key} style={{ background: d.color }} />
-          ))}
-        </span>
-      ) : null}
+      {config.handleStyle === "strip" ? (
+        <>
+          <span className="strip-mini-mark" aria-hidden="true" />
+          <span className="signal-shape" aria-hidden="true">
+            {action === "question" ? "?" : null}
+          </span>
+          {hasAlerts ? <b className="signal-count">{count > 9 ? "9+" : count}</b> : null}
+          <span className="signal-dots" aria-hidden="true">
+            <span
+              style={{
+                background: attention.failed
+                  ? "var(--fd-err)"
+                  : hasAlerts
+                    ? "var(--fd-info)"
+                    : "var(--fd-muted)",
+                opacity: attention.failed || hasAlerts ? 1 : 0.45,
+              }}
+            />
+            <span
+              style={{
+                background: attention.running ? "var(--fd-working)" : "var(--fd-muted)",
+                opacity: attention.running ? 1 : 0.4,
+              }}
+            />
+            <span
+              style={{
+                background: attention.handoffs ? "var(--fd-ok)" : "var(--fd-muted)",
+                opacity: attention.handoffs ? 1 : 0.35,
+              }}
+            />
+          </span>
+          <span className="grip" />
+        </>
+      ) : (
+        <>
+          {hasAlerts ? <b className="signal-count">{count > 9 ? "9+" : count}</b> : null}
+          <span className="signal-shape" aria-hidden="true">
+            {action === "question" ? "?" : null}
+          </span>
+          <span className="grip" />
+          {secondaryDots.length > 0 ? (
+            <span className="signal-dots" aria-hidden="true">
+              {secondaryDots.slice(0, 3).map((d) => (
+                <span key={d.key} style={{ background: d.color }} />
+              ))}
+            </span>
+          ) : null}
+        </>
+      )}
     </button>
   );
 
@@ -204,6 +232,9 @@ export function App() {
         <CommandRail
           mode="rail"
           onAttention={setAttention}
+          onAutoExpand={() => {
+            if (prefs.autoExpandOnQuestion && stage !== "expanded") openRail();
+          }}
           hidden={stage === "collapsed"}
           className={stage + (isLeft ? " from-left" : " from-right")}
           prefs={prefs}

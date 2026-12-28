@@ -339,14 +339,30 @@ fn run(
     cwd: Option<String>,
     channel: Channel<Value>,
 ) -> Result<(), String> {
-    if options
-        .budget
+    let mut effective_writable = options.writable;
+    let mut effective_timeout = options.timeout.clamp(30, 1800);
+    let mut effective_budget = options.budget;
+    if let Some(ref dir) = cwd {
+        let repo_policy = crate::governance::get_policy_for_repo(dir);
+        if repo_policy.profile == "review-only" && effective_writable {
+            return Err("Blocked by project policy (review-only). Switch policy to Safe Edit or Auto to allow edits.".into());
+        }
+        effective_timeout = options.timeout.min(repo_policy.max_runtime_secs).clamp(30, 1800);
+        if agent == "claude" && repo_policy.spend_cap_usd > 0.0 {
+            let cap = repo_policy.spend_cap_usd.round().clamp(1.0, 100.0) as u32;
+            effective_budget = Some(effective_budget.unwrap_or(cap).min(cap));
+        }
+        if repo_policy.profile == "review-only" {
+            effective_writable = false;
+        }
+    }
+    if effective_budget
         .is_some_and(|dollars| !(1..=100).contains(&dollars))
-        || ((options.budget.is_some() || options.plan) && agent != "claude")
+        || ((effective_budget.is_some() || options.plan) && agent != "claude")
     {
         return Err("Plan mode and a USD 1–100 estimated spend limit require Claude Code.".into());
     }
-    if options.writable && agent != "codex" {
+    if effective_writable && agent != "codex" {
         return Err("Workspace mode requires Codex".into());
     }
     if prompt.trim().is_empty() && options.images.is_empty() {
@@ -386,7 +402,7 @@ fn run(
                 "exec",
                 "--json",
                 "--sandbox",
-                if options.writable {
+                if effective_writable {
                     "workspace-write"
                 } else {
                     "read-only"
@@ -433,7 +449,7 @@ fn run(
             if let Some(ref m) = model {
                 cmd.args(["--model", m]);
             }
-            if let Some(dollars) = options.budget {
+            if let Some(dollars) = effective_budget {
                 cmd.arg("--max-budget-usd").arg(dollars.to_string());
             }
             if options.plan {
@@ -579,7 +595,7 @@ fn run(
                 .take(500)
                 .collect());
         }
-        if lease.stopped() || start.elapsed() > Duration::from_secs(options.timeout.clamp(30, 1800))
+        if lease.stopped() || start.elapsed() > Duration::from_secs(effective_timeout)
         {
             child.kill().map_err(|e| format!("Stop failed: {e}"))?;
             let _ = child.wait();

@@ -38,8 +38,7 @@ it("renders partial output, resumes after remount and isolates other agents", as
   fireEvent.click(await screen.findByText("first"));
   send("second");
   await waitFor(() => expect(stream.mock.calls[1]?.[3]).toBe("thread-A"));
-  fireEvent.click(screen.getByLabelText("Chat settings"));
-  fireEvent.click(await screen.findByText("Connect"));
+  fireEvent.change(screen.getByLabelText("Target agent"), { target: { value: "gemini" } });
   send("third");
   await waitFor(() => expect(stream.mock.calls[2]?.[0]).toBe("gemini"));
   expect(stream.mock.calls[2][3]).toBeUndefined();

@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useState, type RefObject } from "react";
 import { statusLabel } from "../../lib/control";
 import {
   focusAppWindow,
@@ -8,6 +8,7 @@ import {
 } from "../../lib/daemon";
 import { cn } from "../../lib/format";
 import { Icon } from "../icons";
+import { MarkdownText } from "./MarkdownText";
 import { folderName, formatAge, type ChatThread, type RailThemeClasses } from "./types";
 
 interface ChatDetailViewProps {
@@ -20,6 +21,7 @@ interface ChatDetailViewProps {
   transcriptLoading: boolean;
   onBack: () => void;
   onNewThread: () => void;
+  onDeleteThread: (id: string) => void;
   onStopRun: (id: string) => void;
   onResumeExternal: (session: SyncedAgentSession) => void;
   chatEndRef: RefObject<HTMLDivElement | null>;
@@ -35,11 +37,13 @@ export function ChatDetailView({
   transcriptLoading,
   onBack,
   onNewThread,
+  onDeleteThread,
   onStopRun,
   onResumeExternal,
   chatEndRef,
 }: ChatDetailViewProps) {
-  const { borderCls, mutedCls, subtleBg, hoverBg, accentText } = theme;
+  const { mutedCls } = theme;
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isExternal = Boolean(selectedSession);
   const projectLabel = isExternal
@@ -79,32 +83,30 @@ export function ChatDetailView({
 
   return (
     <div data-testid="chat-detail" className="flex h-full flex-col">
-      {/* Crisp breadcrumb header */}
-      <div className={cn("flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2", borderCls, subtleBg)}>
+      {/* Clean boxless breadcrumb header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onBack}
-            className={cn("flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[12px]", hoverBg, mutedCls)}
+            className="fd-pill shrink-0 px-2 py-0.5 text-[11.5px]"
           >
-            <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+            <Icon name="chevronLeft" className="h-3 w-3" />
             <span>Projects</span>
           </button>
-          <span className={mutedCls}>/</span>
-          <div className="min-w-0 truncate text-[12.5px]">
+          <div className="min-w-0 truncate text-[12px]">
             <strong className="font-semibold">{projectLabel}</strong>
-            <span className={mutedCls}> · </span>
-            <span className="capitalize">{agentLabel}</span>
+            <span className={mutedCls}> · {agentLabel}</span>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 text-[11.5px]">
+        <div className="flex shrink-0 items-center gap-1.5 text-[11.5px]">
           <span className={cn("font-medium", statusColor)}>{statusText}</span>
           {!isExternal && activeThread?.state === "running" && activeThread.target !== "shell" ? (
             <button
               type="button"
               onClick={() => onStopRun(activeThread.id)}
-              className="text-[#ff6b7a] hover:underline"
+              className="fd-pill text-[#ff6b7a]"
             >
               Stop
             </button>
@@ -114,34 +116,69 @@ export function ChatDetailView({
               <button
                 type="button"
                 onClick={() => onResumeExternal(selectedSession!)}
-                className={cn("font-medium hover:underline", accentText)}
+                className="fd-pill"
               >
-                Resume here
+                Resume
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => void focusAppWindow(selectedSession!.source)}
-                className={cn("hover:underline", accentText)}
+                className="fd-pill"
               >
-                Focus {selectedSession!.source}
+                Focus
               </button>
             )
           ) : (
-            <button
-              type="button"
-              onClick={onNewThread}
-              className={cn("flex items-center gap-0.5 font-medium hover:underline", accentText)}
-            >
-              <Icon name="plus" className="h-3 w-3" />
-              <span>New</span>
-            </button>
+            <>
+              {activeThread && activeThread.messages.length > 0 ? (
+                confirmDelete ? (
+                  <span className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        onDeleteThread(activeThread.id);
+                      }}
+                      className="fd-pill border-[#ff6b7a]/40 text-[#ff6b7a]"
+                    >
+                      Delete?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className={cn("text-[11px] hover:underline", mutedCls)}
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Delete thread"
+                    title="Delete chat"
+                    onClick={() => setConfirmDelete(true)}
+                    className="fd-icon-btn h-6 w-6"
+                  >
+                    <Icon name="trash" className="h-3.5 w-3.5" />
+                  </button>
+                )
+              ) : null}
+              <button
+                type="button"
+                onClick={onNewThread}
+                className="fd-pill px-2 py-0.5"
+              >
+                <Icon name="plus" className="h-3 w-3" />
+                <span>New</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {/* Scrollable messages or synced transcript */}
-      <div className="flex-1 overflow-y-auto px-3 py-2">
+      <div className="flex-1 overflow-y-auto px-3.5 py-1">
         {isExternal ? (
           <div className="space-y-2">
             <div className={cn("text-[11px]", mutedCls)}>
@@ -150,23 +187,29 @@ export function ChatDetailView({
             {transcriptLoading ? (
               <p className={cn("text-[12.5px]", mutedCls)}>Loading transcript…</p>
             ) : transcript.length === 0 ? (
-              <p className={cn("text-[12.5px]", mutedCls)}>
-                {selectedSession!.lastMessage || selectedSession!.summary || "No transcript messages yet."}
-              </p>
+              <MarkdownText
+                text={selectedSession!.lastMessage || selectedSession!.summary || "No transcript messages yet."}
+              />
             ) : (
               transcript.map((entry, idx) => (
                 <div key={`${idx}-${entry.time}`} className={cn("message", entry.role === "user" && "user")}>
-                  <div>
+                  <div className="message-meta">
                     {entry.role}
                     {entry.time ? ` · ${entry.time}` : ""}
                   </div>
-                  <pre className="whitespace-pre-wrap">{entry.text}</pre>
+                  <div className="message-body">
+                    {entry.role === "user" ? (
+                      <pre className="user-pre">{entry.text}</pre>
+                    ) : (
+                      <MarkdownText text={entry.text} />
+                    )}
+                  </div>
                 </div>
               ))
             )}
           </div>
         ) : !activeThread || activeThread.messages.length === 0 ? (
-          <div className={cn("px-1 py-6 text-center text-[12.5px]", mutedCls)}>
+          <div className={cn("px-2 py-8 text-center text-[12.5px]", mutedCls)}>
             Send a message below to start chatting with <strong>{activeThread?.target ?? chatTarget}</strong> in{" "}
             <strong>{projectLabel}</strong>.
           </div>
@@ -174,7 +217,7 @@ export function ChatDetailView({
           <div>
             {activeThread.messages.map((m) => (
               <div key={m.id} className={cn("message", m.role === "user" && "user")}>
-                <div>
+                <div className="message-meta">
                   {m.role === "user" ? "You" : m.target} · {m.timestamp}
                   {m.tokens != null ? ` · ${m.tokens.toLocaleString()} tok` : ""}
                   {m.durationMs != null ? ` · ${(m.durationMs / 1000).toFixed(1)}s` : ""}
@@ -186,15 +229,23 @@ export function ChatDetailView({
                         key={`${m.id}-img-${i}`}
                         src={img.previewUrl}
                         alt={img.name}
-                        className="h-14 w-14 rounded-md border object-cover"
-                        style={{ borderColor: "var(--line)" }}
+                        className="h-14 w-14 rounded-lg border object-cover"
+                        style={{ borderColor: "var(--fd-border)" }}
                       />
                     ))}
                   </div>
                 ) : null}
-                <pre className="whitespace-pre-wrap">
-                  {m.text || (activeThread.state === "running" ? activeThread.detail || "Thinking…" : "")}
-                </pre>
+                <div className="message-body">
+                  {m.role === "user" ? (
+                    <pre className="user-pre">{m.text}</pre>
+                  ) : m.text ? (
+                    <MarkdownText text={m.text} />
+                  ) : (
+                    <span className={mutedCls}>
+                      {activeThread.state === "running" ? activeThread.detail || "Thinking…" : ""}
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
             <div ref={chatEndRef} />

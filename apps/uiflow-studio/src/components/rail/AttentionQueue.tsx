@@ -99,7 +99,7 @@ export function AttentionQueue({
   onOpenSession,
 }: AttentionQueueProps) {
   const [expanded, setExpanded] = useState(true);
-  const { borderCls, mutedCls, subtleBg, hoverBg } = theme;
+  const { borderCls, mutedCls, hoverBg } = theme;
 
   if (items.length === 0) return null;
 
@@ -122,12 +122,7 @@ export function AttentionQueue({
     <section
       data-testid="attention-queue"
       aria-label="Waiting items"
-      className={cn(
-        "attention-bar shrink-0 border-b border-l-[3px]",
-        borderCls,
-        meta.borderCls,
-        subtleBg,
-      )}
+      className={cn("attention-bar shrink-0 border-l-[2.5px]", meta.borderCls)}
     >
       {/* Queue header with explicit count and focus-locked steppers */}
       <div className="flex items-center justify-between gap-2 px-3 py-1.5">
@@ -308,6 +303,26 @@ export function AttentionQueue({
               <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-snug">
                 {current.session.lastMessage || current.session.summary}
               </p>
+              {current.session.choices && current.session.choices.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5" data-testid="external-question-choices">
+                  {current.session.choices.map((choice) => (
+                    <button
+                      key={choice}
+                      type="button"
+                      onClick={() => {
+                        if (current.session.resumableCli) {
+                          onReplyExternal(current.session, choice);
+                        } else {
+                          onCopyFocusExternal(current.session, choice);
+                        }
+                      }}
+                      className="fd-pill py-1 text-[11px] font-medium"
+                    >
+                      {choice}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <textarea
                 aria-label={`Reply to ${current.session.source}`}
                 rows={2}

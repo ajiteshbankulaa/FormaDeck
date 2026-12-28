@@ -147,6 +147,10 @@ pub struct AuditEntry {
 pub struct SwarmSnapshot {
     pub mode: String,
     pub endpoint: String,
+    #[serde(default)]
+    pub connected_agents: Vec<String>,
+    #[serde(default)]
+    pub last_activity_ms: u64,
     pub locks: Vec<FileLock>,
     pub notes: Vec<BlackboardNote>,
     pub questions: Vec<SwarmQuestion>,
@@ -159,6 +163,10 @@ pub struct SwarmSnapshot {
 struct SwarmState {
     mode: String,
     seq: u64,
+    #[serde(default)]
+    connected_agents: Vec<String>,
+    #[serde(default)]
+    last_activity_ms: u64,
     locks: Vec<FileLock>,
     notes: Vec<BlackboardNote>,
     questions: Vec<SwarmQuestion>,
@@ -171,6 +179,8 @@ impl Default for SwarmState {
         Self {
             mode: "hitl".to_string(),
             seq: 0,
+            connected_agents: Vec::new(),
+            last_activity_ms: 0,
             locks: Vec::new(),
             notes: Vec::new(),
             questions: Vec::new(),
@@ -258,6 +268,20 @@ impl SwarmHub {
         state.locks.retain(|l| l.expires_at_ms > now);
     }
 
+    pub fn record_mcp_agent(&self, agent: &str) {
+        let trimmed = agent.trim();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_activity_ms = now_ms();
+        if !trimmed.is_empty() && !state.connected_agents.iter().any(|a| a.eq_ignore_ascii_case(trimmed)) {
+            state.connected_agents.push(trimmed.to_string());
+            if state.connected_agents.len() > 12 {
+                let drop = state.connected_agents.len() - 12;
+                state.connected_agents.drain(0..drop);
+            }
+        }
+        self.persist(&state);
+    }
+
     pub fn snapshot(&self) -> SwarmSnapshot {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
@@ -265,6 +289,8 @@ impl SwarmHub {
         SwarmSnapshot {
             mode: state.mode.clone(),
             endpoint: MCP_ENDPOINT.to_string(),
+            connected_agents: state.connected_agents.clone(),
+            last_activity_ms: state.last_activity_ms,
             locks: state.locks.clone(),
             notes: state.notes.iter().rev().cloned().collect(),
             questions: state.questions.iter().rev().cloned().collect(),
@@ -533,7 +559,40 @@ impl SwarmHub {
             state.questions.drain(0..drop);
         }
         self.persist(&state);
+        if !auto_apply {
+            crate::escalation::dispatch_if_enabled(
+                "question",
+                &format!("{} needs input", agent),
+                &q.question,
+                project_path,
+            );
+        }
         Ok(q)
+    }
+
+    pub fn get_question(&self, id: &str) -> Option<SwarmQuestion> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.questions.iter().find(|q| q.id == id).cloned()
+    }
+
+    pub fn list_handoffs(
+        &self,
+        project_path: Option<&str>,
+        to_agent: Option<&str>,
+    ) -> Vec<SwarmHandoff> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pkey = project_path.map(norm_project).unwrap_or_default();
+        let target = to_agent.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+        state
+            .handoffs
+            .iter()
+            .rev()
+            .filter(|h| {
+                (pkey.is_empty() || norm_project(&h.project_path) == pkey)
+                    && (target.is_empty() || h.to_agent.to_ascii_lowercase() == target)
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn answer_question(&self, id: &str, answer: &str) -> Result<SwarmQuestion, String> {
@@ -816,6 +875,17 @@ fn mcp_tools_list() -> Value {
                 }
             },
             {
+                "name": "get_question_answer",
+                "description": "Poll the status and human answer for a question created via ask_human.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["questionId"],
+                    "properties": {
+                        "questionId": { "type": "string" }
+                    }
+                }
+            },
+            {
                 "name": "delegate_handoff",
                 "description": "Publish a structured handoff task for another agent with optional verification command.",
                 "inputSchema": {
@@ -828,6 +898,17 @@ fn mcp_tools_list() -> Value {
                         "spec": { "type": "string" },
                         "files": { "type": "array", "items": { "type": "string" } },
                         "verifyCmd": { "type": "string" }
+                    }
+                }
+            },
+            {
+                "name": "list_handoffs",
+                "description": "List queued or verified handoffs delegated via delegate_handoff.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "projectPath": { "type": "string" },
+                        "toAgent": { "type": "string" }
                     }
                 }
             },
@@ -848,6 +929,48 @@ fn mcp_tools_list() -> Value {
     })
 }
 
+pub fn is_repo_mcp_connected(repo_root: &str) -> bool {
+    let root = PathBuf::from(repo_root.trim());
+    if repo_root.trim().is_empty() || !root.is_dir() {
+        return false;
+    }
+    let path = root.join(".mcp.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    val.pointer("/mcpServers/formadeck").is_some()
+}
+
+pub fn connect_repo_mcp(repo_root: &str) -> Result<String, String> {
+    let root = PathBuf::from(repo_root.trim());
+    if repo_root.trim().is_empty() || !root.is_dir() {
+        return Err("Select a valid project folder first.".to_string());
+    }
+    let path = root.join(".mcp.json");
+    let mut doc: Value = if path.is_file() {
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("Existing .mcp.json is invalid JSON: {e}"))?
+    } else {
+        json!({})
+    };
+    let Some(obj) = doc.as_object_mut() else {
+        return Err("Existing .mcp.json root must be a JSON object.".to_string());
+    };
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| json!({}));
+    let Some(servers_obj) = servers.as_object_mut() else {
+        return Err("Existing .mcp.json `mcpServers` field must be a JSON object.".to_string());
+    };
+    servers_obj.insert("formadeck".to_string(), json!({ "url": MCP_ENDPOINT }));
+    let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    fs::write(&path, format!("{formatted}\n")).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 fn handle_mcp_call(hub: &SwarmHub, name: &str, args: &Value) -> Result<Value, String> {
     let str_arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let arr_arg = |k: &str| -> Vec<String> {
@@ -856,6 +979,13 @@ fn handle_mcp_call(hub: &SwarmHub, name: &str, args: &Value) -> Result<Value, St
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_default()
     };
+    for key in ["ownerAgent", "authorAgent", "agent", "fromAgent"] {
+        let val = str_arg(key);
+        if !val.trim().is_empty() {
+            hub.record_mcp_agent(&val);
+            break;
+        }
+    }
     match name {
         "claim_files" => {
             let lock = hub.claim_files(
@@ -903,6 +1033,18 @@ fn handle_mcp_call(hub: &SwarmHub, name: &str, args: &Value) -> Result<Value, St
             )?;
             serde_json::to_value(q).map_err(|e| e.to_string())
         }
+        "get_question_answer" => {
+            let qid = str_arg("questionId");
+            let q = hub
+                .get_question(&qid)
+                .ok_or_else(|| format!("Question '{qid}' not found."))?;
+            Ok(json!({
+                "id": q.id,
+                "status": q.status,
+                "answer": q.answer,
+                "answeredAtMs": q.answered_at_ms,
+            }))
+        }
         "delegate_handoff" => {
             let h = hub.delegate_handoff(
                 &str_arg("projectPath"),
@@ -913,6 +1055,15 @@ fn handle_mcp_call(hub: &SwarmHub, name: &str, args: &Value) -> Result<Value, St
                 args.get("verifyCmd").and_then(Value::as_str).map(str::to_string),
             )?;
             serde_json::to_value(h).map_err(|e| e.to_string())
+        }
+        "list_handoffs" => {
+            let p = str_arg("projectPath");
+            let t = str_arg("toAgent");
+            let list = hub.list_handoffs(
+                (!p.is_empty()).then_some(p.as_str()),
+                (!t.is_empty()).then_some(t.as_str()),
+            );
+            serde_json::to_value(list).map_err(|e| e.to_string())
         }
         "verify_task" => {
             let r = hub.verify_task(
@@ -1117,5 +1268,80 @@ mod tests {
         assert!(csv.contains("lock.claim"));
         assert!(csv.contains("blackboard.post"));
         assert!(csv.contains("handoff.delegated"));
+    }
+
+    #[test]
+    fn mcp_get_question_answer_and_list_handoffs_round_trip() {
+        let hub = SwarmHub::in_memory();
+        let q = hub
+            .ask_human(r"C:\dev\app", "codex", "Ship?", vec!["yes".into(), "no".into()], None)
+            .unwrap();
+        let pending = handle_mcp_call(&hub, "get_question_answer", &json!({ "questionId": q.id })).unwrap();
+        assert_eq!(pending["status"], "pending");
+        assert!(pending["answer"].is_null());
+
+        hub.answer_question(&q.id, "yes").unwrap();
+        let answered = handle_mcp_call(&hub, "get_question_answer", &json!({ "questionId": q.id })).unwrap();
+        assert_eq!(answered["status"], "answered");
+        assert_eq!(answered["answer"], "yes");
+
+        hub.delegate_handoff(
+            r"C:\dev\app",
+            "codex",
+            "claude",
+            "Verify UI",
+            vec![],
+            Some("npm test".into()),
+        )
+        .unwrap();
+        let list = handle_mcp_call(&hub, "list_handoffs", &json!({ "toAgent": "claude" })).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn connect_repo_mcp_merges_without_clobbering_existing_servers() {
+        let dir = std::env::temp_dir().join(format!(
+            "fd-mcp-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"other":{"url":"http://127.0.0.1:9999/mcp"}}}"#,
+        )
+        .unwrap();
+        let dir_str = dir.to_str().unwrap();
+        assert!(!is_repo_mcp_connected(dir_str));
+        connect_repo_mcp(dir_str).unwrap();
+        assert!(is_repo_mcp_connected(dir_str));
+
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(dir.join(".mcp.json")).unwrap()).unwrap();
+        assert!(parsed.pointer("/mcpServers/other/url").is_some());
+        assert_eq!(
+            parsed.pointer("/mcpServers/formadeck/url").and_then(Value::as_str),
+            Some(MCP_ENDPOINT)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_connected_mcp_agents() {
+        let hub = SwarmHub::in_memory();
+        handle_mcp_call(
+            &hub,
+            "post_note",
+            &json!({ "projectPath": "C:/repo", "authorAgent": "codex", "body": "Ready" }),
+        )
+        .unwrap();
+        handle_mcp_call(
+            &hub,
+            "post_note",
+            &json!({ "projectPath": "C:/repo", "authorAgent": "CODEX", "body": "Still ready" }),
+        )
+        .unwrap();
+        let snap = hub.snapshot();
+        assert_eq!(snap.connected_agents, vec!["codex"]);
+        assert!(snap.last_activity_ms > 0);
     }
 }

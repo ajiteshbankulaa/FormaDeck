@@ -663,6 +663,121 @@ fn discover_projects_in(roots: &[PathBuf], current_root: Option<&Path>) -> Vec<P
     projects
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScriptInfo {
+    pub name: String,
+    pub command: String,
+    /// `"server"` | `"check"`
+    pub kind: String,
+}
+
+/// Auto-detect up to 4 safe runnable scripts (`package.json` / `Cargo.toml`) for the active repo.
+pub fn detect_project_scripts(repo_root: Option<String>) -> Vec<ProjectScriptInfo> {
+    let root = repo_root
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(default_repo_root);
+    let Some(dir) = root else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let pkg_path = dir.join("package.json");
+    if pkg_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pkg_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(scripts) = val.get("scripts").and_then(Value::as_object) {
+                    let priority = ["dev", "start", "serve", "preview", "test", "build", "lint", "typecheck"];
+                    for name in priority {
+                        if scripts.contains_key(name) {
+                            let kind = if matches!(name, "dev" | "start" | "serve" | "preview") {
+                                "server"
+                            } else {
+                                "check"
+                            };
+                            out.push(ProjectScriptInfo {
+                                name: name.to_string(),
+                                command: format!("npm run {name}"),
+                                kind: kind.to_string(),
+                            });
+                            if out.len() >= 4 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if dir.join("Cargo.toml").is_file() && out.len() < 4 {
+        for (name, command, kind) in [
+            ("test", "cargo test", "check"),
+            ("check", "cargo check", "check"),
+            ("run", "cargo run", "server"),
+        ] {
+            if !out.iter().any(|s| s.name == name) {
+                out.push(ProjectScriptInfo {
+                    name: name.to_string(),
+                    command: command.to_string(),
+                    kind: kind.to_string(),
+                });
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Launch a validated auto-detected project script inside a terminal window.
+pub fn launch_project_script_terminal(
+    repo_root: String,
+    script_name: String,
+) -> Result<String, String> {
+    let dir = PathBuf::from(repo_root.trim());
+    if repo_root.trim().is_empty() || !dir.is_dir() {
+        return Err("Select a valid project folder first.".to_string());
+    }
+    let scripts = detect_project_scripts(Some(repo_root.clone()));
+    let Some(script) = scripts.into_iter().find(|s| s.name == script_name) else {
+        return Err(format!("Script '{script_name}' was not detected in this project."));
+    };
+    #[cfg(windows)]
+    {
+        if let Some(wt) = find_binary_on_path(&["wt"]) {
+            let mut cmd = std::process::Command::new(wt);
+            cmd.args(["-d", &dir.display().to_string(), "powershell.exe", "-NoExit", "-NoProfile", "-Command", &script.command]);
+            cmd.spawn().map_err(|e| format!("Failed launching terminal: {e}"))?;
+        } else {
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.current_dir(&dir);
+            cmd.env("FD_SCRIPT_CMD", &script.command);
+            cmd.args(["-NoExit", "-NoProfile", "-Command", "Invoke-Expression $env:FD_SCRIPT_CMD"]);
+            cmd.spawn().map_err(|e| format!("Failed launching PowerShell: {e}"))?;
+        }
+        Ok(format!("Started `{}` in terminal", script.command))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal", &dir.display().to_string()])
+            .spawn()
+            .map_err(|e| format!("Failed opening Terminal: {e}"))?;
+        Ok(format!("Opened Terminal for `{}`", script.command))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("x-terminal-emulator")
+            .current_dir(&dir)
+            .args(["-e", "sh", "-c", &format!("{}; exec sh", script.command)])
+            .spawn()
+            .map_err(|e| format!("Failed opening terminal: {e}"))?;
+        Ok(format!("Started `{}` in terminal", script.command))
+    }
+}
+
 /// Auto-discover local git projects starting with the active workspace.
 pub fn list_projects() -> Vec<ProjectInfo> {
     let current = default_repo_root();
@@ -879,6 +994,15 @@ pub fn run_quick_command(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     let mode = target.unwrap_or_else(|| "shell".to_string()).to_lowercase();
+    if mode == "shell" {
+        let repo_policy = crate::governance::get_policy_for_repo(&workdir.display().to_string());
+        if !repo_policy.allow_shell || repo_policy.profile == "review-only" {
+            return Err(format!(
+                "Shell commands blocked by project policy ({}). Update Policy in Projects to allow shell.",
+                repo_policy.profile
+            ));
+        }
+    }
     let mut cmd = match mode.as_str() {
         "codex" => {
             let mut c = silent_command("codex");
@@ -1071,8 +1195,74 @@ fn resolve_repo_root(repo_root: Option<String>) -> Result<PathBuf, String> {
 fn is_dev_port(port: u16) -> bool {
     matches!(
         port,
-        1420 | 5432 | 6379 | 27017 | 3000..=3999 | 4000..=4999 | 5000..=5999 | 8000..=8999 | 9000..=9999
+        1420 | 5173 | 5432 | 6379 | 27017 | 3000..=3999 | 4000..=4999 | 5000..=5999 | 8000..=8999 | 9000..=9999
     )
+}
+
+pub(crate) fn is_allowed_dev_listener(port: u16, pid: u32, process_name: &str) -> bool {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return false;
+    }
+    let lower = process_name.trim().to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let excluded = [
+        "uiflow-studio-tauri",
+        "formadeck",
+        "mdnsresponder",
+        "applemobiledeviceservice",
+        "jhi_service",
+        "customcursor",
+        "antigravity",
+        "svchost",
+        "lsass",
+        "services",
+        "wininit",
+        "spoolsv",
+        "searchhost",
+        "smss",
+        "csrss",
+        "system",
+        "idle",
+        "msedge",
+        "chrome",
+        "firefox",
+        "discord",
+        "slack",
+        "spotify",
+        "onedrive",
+    ];
+    if excluded.contains(&base) || matches!(port, 17777 | 17779) {
+        return false;
+    }
+    let dev_runtimes = [
+        "node",
+        "bun",
+        "deno",
+        "vite",
+        "next-server",
+        "python",
+        "python3",
+        "uvicorn",
+        "gunicorn",
+        "ruby",
+        "rails",
+        "php",
+        "java",
+        "dotnet",
+        "go",
+        "cargo",
+        "postgres",
+        "mysqld",
+        "mongod",
+        "redis-server",
+        "nginx",
+        "caddy",
+        "docker-proxy",
+        "com.docker.backend",
+        "ngrok",
+        "cloudflared",
+    ];
+    is_dev_port(port) || dev_runtimes.contains(&base)
 }
 
 fn query_listening_dev_ports() -> Vec<ListeningPortInfo> {
@@ -1120,6 +1310,9 @@ Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
                 let port = v.get("port")?.as_u64()? as u16;
                 let pid = v.get("pid")?.as_u64()? as u32;
                 let process_name = v.get("processName")?.as_str()?.trim().to_string();
+                if !is_allowed_dev_listener(port, pid, &process_name) {
+                    return None;
+                }
                 if !seen.insert((port, pid)) {
                     return None;
                 }
@@ -1828,6 +2021,14 @@ pub fn spawn_embedded_event_bridge(app: AppHandle, runtime: BridgeRuntime) {
                     .and_then(Value::as_str)
                     .map(|s| truncate_inline(s, 80))
                     .unwrap_or_else(|| kind_str.replace(['.', '_'], " "));
+                if kind_str.contains("escalation") {
+                    crate::escalation::dispatch_if_enabled(
+                        "approval",
+                        &format!("{} requested approval", event.source),
+                        &summary,
+                        "",
+                    );
+                }
                 runtime.push_event(LiveHookEvent {
                     id: event.id.clone(),
                     source: event.source.clone(),
@@ -2027,6 +2228,55 @@ mod tests {
 
         git_remove_worktree(Some(repo_s.clone()), wt.path.clone()).expect("remove worktree");
         assert!(!PathBuf::from(&wt.path).exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn filters_out_system_and_self_processes_from_dev_servers() {
+        assert!(is_allowed_dev_listener(1420, 1234, "node"));
+        assert!(is_allowed_dev_listener(3000, 1235, "node.exe"));
+        assert!(is_allowed_dev_listener(5432, 1236, "postgres"));
+        assert!(is_allowed_dev_listener(4321, 1237, "python"));
+
+        assert!(!is_allowed_dev_listener(5354, 2001, "mDNSResponder"));
+        assert!(!is_allowed_dev_listener(27015, 2002, "AppleMobileDeviceService"));
+        assert!(!is_allowed_dev_listener(49678, 2003, "jhi_service"));
+        assert!(!is_allowed_dev_listener(21024, 2004, "CustomCursor"));
+        assert!(!is_allowed_dev_listener(49816, 2005, "Antigravity"));
+        assert!(!is_allowed_dev_listener(17777, 2006, "uiflow-studio-tauri"));
+        assert!(!is_allowed_dev_listener(17779, 2007, "uiflow-studio-tauri"));
+        assert!(!is_allowed_dev_listener(3000, std::process::id(), "node"));
+    }
+
+    #[test]
+    fn detects_node_and_cargo_project_scripts() {
+        let base = std::env::temp_dir().join(format!(
+            "fd-scripts-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let node_dir = base.join("node-app");
+        let rust_dir = base.join("rust-app");
+        fs::create_dir_all(&node_dir).unwrap();
+        fs::create_dir_all(&rust_dir).unwrap();
+        fs::write(
+            node_dir.join("package.json"),
+            r#"{"scripts":{"dev":"vite","test":"vitest","build":"vite build","lint":"eslint .","ignored":"echo hi"}}"#,
+        )
+        .unwrap();
+        fs::write(rust_dir.join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
+
+        let node_scripts = detect_project_scripts(Some(node_dir.display().to_string()));
+        assert_eq!(node_scripts.len(), 4);
+        assert_eq!(node_scripts[0].name, "dev");
+        assert_eq!(node_scripts[0].kind, "server");
+        assert_eq!(node_scripts[1].name, "test");
+        assert_eq!(node_scripts[1].kind, "check");
+
+        let rust_scripts = detect_project_scripts(Some(rust_dir.display().to_string()));
+        assert!(rust_scripts.iter().any(|s| s.command == "cargo test" && s.kind == "check"));
+        assert!(rust_scripts.iter().any(|s| s.command == "cargo run" && s.kind == "server"));
 
         let _ = fs::remove_dir_all(&base);
     }

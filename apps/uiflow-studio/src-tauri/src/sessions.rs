@@ -46,6 +46,8 @@ pub struct SyncedAgentSession {
     pub summary: String,
     pub last_message: String,
     pub needs_reply: bool,
+    #[serde(default)]
+    pub choices: Vec<String>,
     pub resumable_cli: Option<String>,
     pub updated_secs_ago: u64,
     pub updated_at_ms: u64,
@@ -279,6 +281,45 @@ fn extract_workspace_from_json(val: &Value) -> Option<String> {
     None
 }
 
+fn is_internal_artifact_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/").to_lowercase();
+    norm.contains("/.gemini/antigravity/brain/")
+        || norm.contains("/.system_generated/")
+        || norm.contains("/browser_sandbox/")
+}
+
+fn looks_like_file_path(path: &Path) -> bool {
+    if path.exists() {
+        return path.is_file();
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| !ext.is_empty() && ext.len() <= 10 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn resolve_workspace_dir(raw: &str) -> Option<String> {
+    let clean = clean_workspace_path(raw)?;
+    if is_internal_artifact_path(&clean) {
+        return None;
+    }
+    let mut candidate = PathBuf::from(&clean);
+    if looks_like_file_path(&candidate) {
+        candidate = candidate.parent()?.to_path_buf();
+    }
+    let mut cur = candidate.as_path();
+    while let Some(parent) = cur.parent() {
+        if cur.join(".git").exists() {
+            return Some(cur.display().to_string());
+        }
+        cur = parent;
+    }
+    let out = candidate.display().to_string();
+    if is_internal_artifact_path(&out) || out.len() < 3 {
+        return None;
+    }
+    Some(out)
+}
+
 fn extract_workspace_from_head(head: &str) -> Option<String> {
     for line in head.lines().take(24) {
         let trimmed = line.trim();
@@ -289,7 +330,9 @@ fn extract_workspace_from_head(head: &str) -> Option<String> {
             continue;
         };
         if let Some(ws) = extract_workspace_from_json(&val) {
-            return Some(ws);
+            if let Some(resolved) = resolve_workspace_dir(&ws) {
+                return Some(resolved);
+            }
         }
     }
     // Lightweight fallback for Antigravity transcripts that embed `file:///...` URIs inline.
@@ -298,7 +341,7 @@ fn extract_workspace_from_head(head: &str) -> Option<String> {
         let end = rest
             .find(['"', '\'', ' ', '\n', '\r', ')', ']', '}'])
             .unwrap_or(rest.len());
-        if let Some(clean) = clean_workspace_path(&rest[..end]) {
+        if let Some(clean) = resolve_workspace_dir(&rest[..end]) {
             return Some(clean);
         }
     }
@@ -341,10 +384,61 @@ fn content_ends_with_tool_call(val: &Value) -> bool {
     false
 }
 
-fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, String, bool, bool) {
+fn extract_ask_question_from_tool_calls(val: &Value) -> Option<(String, Vec<String>)> {
+    let calls = val.get("tool_calls")?.as_array()?;
+    for call in calls {
+        if call.get("name").and_then(Value::as_str) != Some("ask_question") {
+            continue;
+        }
+        let raw_questions = call.pointer("/args/questions")?;
+        let parsed: Value = if let Some(s) = raw_questions.as_str() {
+            serde_json::from_str(s).ok()?
+        } else {
+            raw_questions.clone()
+        };
+        let arr = parsed.as_array()?;
+        let first = arr.first()?;
+        let question = first
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let options = first
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(Value::as_str)
+                    .map(|o| truncate_text(o, 120))
+                    .filter(|o| !o.is_empty())
+                    .take(6)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        return Some((question, options));
+    }
+    None
+}
+
+fn has_non_question_tool_calls(val: &Value) -> bool {
+    let Some(calls) = val.get("tool_calls").and_then(Value::as_array) else {
+        return false;
+    };
+    calls
+        .iter()
+        .any(|c| c.get("name").and_then(Value::as_str) != Some("ask_question"))
+}
+
+fn extract_latest_from_jsonl(
+    tail: &str,
+    fallback_source: &str,
+) -> (String, String, bool, bool, Vec<String>) {
     let mut last_assistant: Option<String> = None;
     let mut fallback_step: Option<String> = None;
+    let mut extracted_choices: Vec<String> = Vec::new();
     let mut is_assistant_latest = false;
+    let mut forced_question = false;
     let mut saw_meaningful = false;
     let mut last_is_final_turn = true;
 
@@ -357,10 +451,13 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
             continue;
         };
         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        let source = val.get("source").and_then(Value::as_str).unwrap_or("");
+        let status = val.get("status").and_then(Value::as_str).unwrap_or("");
         if matches!(
             kind,
             "session_meta" | "turn_context" | "token_count" | "usage" | "heartbeat"
-        ) {
+        ) || (kind == "GENERIC" && status == "RUNNING")
+        {
             continue;
         }
         let role = val
@@ -374,13 +471,37 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
             kind,
             "turn.completed" | "result" | "response_done" | "message_stop"
         );
+        let is_user_event = matches!(role, "user")
+            || source == "USER_EXPLICIT"
+            || kind == "USER_INPUT";
         let is_assistant_event = matches!(role, "assistant" | "model" | "agent_message")
-            || kind == "assistant";
-        let is_in_progress_event = matches!(
-            kind,
-            "tool_use" | "tool_call" | "function_call" | "tool_result" | "item.started"
-        ) || matches!(role, "user" | "tool" | "tool_use" | "tool_call" | "function_call");
+            || kind == "assistant"
+            || kind == "PLANNER_RESPONSE"
+            || source == "MODEL";
+        let ask_q = if is_assistant_event {
+            extract_ask_question_from_tool_calls(&val)
+        } else {
+            None
+        };
+        let is_in_progress_event = is_user_event
+            || matches!(
+                kind,
+                "tool_use" | "tool_call" | "function_call" | "tool_result" | "item.started"
+            )
+            || matches!(role, "tool" | "tool_use" | "tool_call" | "function_call")
+            || has_non_question_tool_calls(&val);
         let ends_with_tool_call = content_ends_with_tool_call(&val);
+
+        if let Some((q_text, opts)) = ask_q {
+            if !saw_meaningful {
+                last_assistant = Some(q_text);
+                extracted_choices = opts;
+                is_assistant_latest = true;
+                last_is_final_turn = true;
+                forced_question = true;
+                break;
+            }
+        }
 
         if !saw_meaningful {
             saw_meaningful = true;
@@ -425,10 +546,11 @@ fn extract_latest_from_jsonl(tail: &str, fallback_source: &str) -> (String, Stri
     let full = last_assistant
         .or(fallback_step)
         .unwrap_or_else(|| format!("{fallback_source} session active"));
-    let needs_reply = is_assistant_latest && last_is_final_turn && looks_like_question(&full);
+    let needs_reply =
+        forced_question || (is_assistant_latest && last_is_final_turn && looks_like_question(&full));
     let summary = truncate_text(&full, 88);
     let last_message = truncate_text(&full, 400);
-    (summary, last_message, needs_reply, last_is_final_turn)
+    (summary, last_message, needs_reply, last_is_final_turn, extracted_choices)
 }
 
 fn collect_files_by_ext(
@@ -510,6 +632,7 @@ fn make_session(
         summary,
         last_message,
         needs_reply,
+        choices: Vec::new(),
         resumable_cli,
         updated_secs_ago,
         updated_at_ms,
@@ -549,9 +672,9 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
             let head = read_head(&transcript, 12 * 1024).unwrap_or_default();
             let tail = read_tail(&transcript, 24 * 1024).unwrap_or_default();
             let project_path = extract_workspace_from_head(&head);
-            let (summary, last_message, needs_reply, last_is_final_turn) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
                 extract_latest_from_jsonl(&tail, "Antigravity");
-            make_session(
+            let mut session = make_session(
                 "Antigravity",
                 id,
                 project_path,
@@ -560,11 +683,13 @@ fn scan_antigravity(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 last_message,
                 needs_reply,
                 last_is_final_turn,
-                Some("antigravity".to_string()),
+                None,
                 secs_ago,
                 ms,
                 Some(transcript),
-            )
+            );
+            session.choices = choices;
+            session
         })
         .collect()
 }
@@ -587,9 +712,9 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("codex")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply, last_is_final_turn) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
                 extract_latest_from_jsonl(&tail, "Codex");
-            make_session(
+            let mut session = make_session(
                 "Codex",
                 session_id,
                 project_path,
@@ -602,7 +727,9 @@ fn scan_codex(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 secs_ago,
                 ms,
                 Some(path),
-            )
+            );
+            session.choices = choices;
+            session
         })
         .collect()
 }
@@ -625,9 +752,9 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 .unwrap_or("claude")
                 .to_string();
             let session_id = extract_session_id_from_head(&head).unwrap_or(stem);
-            let (summary, last_message, needs_reply, last_is_final_turn) =
+            let (summary, last_message, needs_reply, last_is_final_turn, choices) =
                 extract_latest_from_jsonl(&tail, "Claude Code");
-            make_session(
+            let mut session = make_session(
                 "Claude Code",
                 session_id,
                 project_path,
@@ -640,7 +767,9 @@ fn scan_claude(home: &Path, now: SystemTime) -> Vec<SyncedAgentSession> {
                 secs_ago,
                 ms,
                 Some(path),
-            )
+            );
+            session.choices = choices;
+            session
         })
         .collect()
 }
@@ -854,7 +983,7 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply, last_is_final_turn) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn, choices) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else {
                 let s = serde_json::from_str::<Value>(&head)
@@ -867,9 +996,9 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                     })
                     .unwrap_or_else(|| format!("{label} session"));
                 let q = looks_like_question(&s);
-                (truncate_text(&s, 88), truncate_text(&s, 400), q, true)
+                (truncate_text(&s, 88), truncate_text(&s, 400), q, true, Vec::new())
             };
-            out.push(make_session(
+            let mut session = make_session(
                 label,
                 stem,
                 project_path,
@@ -882,7 +1011,9 @@ fn scan_desktop_agent_dirs(home: &Path, app_data: Option<&Path>, now: SystemTime
                 secs_ago,
                 ms,
                 Some(path),
-            ));
+            );
+            session.choices = choices;
+            out.push(session);
         }
     }
     out
@@ -943,7 +1074,7 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            let (summary, last_message, needs_reply, last_is_final_turn) = if ext == "jsonl" {
+            let (summary, last_message, needs_reply, last_is_final_turn, choices) = if ext == "jsonl" {
                 extract_latest_from_jsonl(&tail, label)
             } else if ext == "json" {
                 if let Ok(val) = serde_json::from_str::<Value>(&tail) {
@@ -954,10 +1085,10 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                         .and_then(extract_text_from_value)
                         .unwrap_or_else(|| format!("{label}: {stem}"));
                     let q = looks_like_question(&msg);
-                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q, true)
+                    (truncate_text(&msg, 88), truncate_text(&msg, 400), q, true, Vec::new())
                 } else {
                     let fallback = format!("{label}: {stem}");
-                    (fallback.clone(), fallback, false, true)
+                    (fallback.clone(), fallback, false, true, Vec::new())
                 }
             } else {
                 let last_lines: String = tail
@@ -976,9 +1107,9 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                     last_lines
                 };
                 let q = looks_like_question(&text);
-                (truncate_text(&text, 88), truncate_text(&text, 400), q, true)
+                (truncate_text(&text, 88), truncate_text(&text, 400), q, true, Vec::new())
             };
-            make_session(
+            let mut session = make_session(
                 label,
                 stem,
                 detected_ws,
@@ -991,7 +1122,9 @@ pub fn scan_custom_source(src: &CustomSessionSource, now: SystemTime) -> Vec<Syn
                 secs_ago,
                 ms,
                 Some(path),
-            )
+            );
+            session.choices = choices;
+            session
         })
         .collect()
 }
@@ -1228,7 +1361,7 @@ mod tests {
         assert_eq!(ag.len(), 1);
         assert_eq!(ag[0].project_name, "gamma");
         assert_eq!(ag[0].project_path.as_deref(), Some(r"c:\dev\gamma"));
-        assert_eq!(ag[0].resumable_cli.as_deref(), Some("antigravity"));
+        assert_eq!(ag[0].resumable_cli, None);
 
         let custom = scan_custom_source(
             &CustomSessionSource {
@@ -1256,7 +1389,7 @@ mod tests {
             "{\"role\":\"assistant\",\"content\":\"All tests passed.\"}\n",
             "{\"type\":\"token_count\",\"usage\":123}\n"
         );
-        let (summary, last_message, needs_reply, last_is_final) =
+        let (summary, last_message, needs_reply, last_is_final, _) =
             extract_latest_from_jsonl(tail, "Codex");
         assert!(last_is_final);
         assert!(!needs_reply);
@@ -1300,7 +1433,7 @@ mod tests {
             "{\"role\":\"assistant\",\"content\":\"Running checks.\"}\n",
             "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"bash\"}]}}\n"
         );
-        let (summary, last_message, needs_reply, last_is_final) =
+        let (summary, last_message, needs_reply, last_is_final, _) =
             extract_latest_from_jsonl(tail, "Claude Code");
         assert!(!last_is_final);
         assert!(!needs_reply);
@@ -1338,7 +1471,43 @@ mod tests {
         assert_eq!(stale.status, "idle");
 
         let user_tail = "{\"role\":\"user\",\"content\":\"Run build\"}\n";
-        let (_, _, _, user_final) = extract_latest_from_jsonl(user_tail, "Codex");
+        let (_, _, _, user_final, _) = extract_latest_from_jsonl(user_tail, "Codex");
         assert!(!user_final);
+    }
+
+    #[test]
+    fn detects_antigravity_planner_ask_question_and_clears_after_user_input() {
+        let waiting_tail = concat!(
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"ask_question\",\"args\":{\"questions\":\"[{\\\"question\\\":\\\"Pick one?\\\",\\\"options\\\":[\\\"Option A\\\",\\\"Option B\\\"]}]\"}}]}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"content\":\"Waiting\"}\n"
+        );
+        let (_, msg, needs_reply, is_final, choices) =
+            extract_latest_from_jsonl(waiting_tail, "Antigravity");
+        assert!(needs_reply);
+        assert!(is_final);
+        assert!(msg.contains("Pick one?"));
+        assert_eq!(choices, vec!["Option A", "Option B"]);
+
+        let answered_tail = concat!(
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"ask_question\",\"args\":{\"questions\":\"[{\\\"question\\\":\\\"Pick one?\\\",\\\"options\\\":[\\\"Option A\\\",\\\"Option B\\\"]}]\"}}]}\n",
+            "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"Option A\"}\n"
+        );
+        let (_, _, needs_reply2, _, choices2) =
+            extract_latest_from_jsonl(answered_tail, "Antigravity");
+        assert!(!needs_reply2);
+        assert!(choices2.is_empty());
+    }
+
+    #[test]
+    fn rejects_artifact_logs_and_resolves_file_uris_to_parent_dir() {
+        assert_eq!(
+            resolve_workspace_dir(
+                "file:///C:/Users/dev/.gemini/antigravity/brain/abc/.system_generated/tasks/task-3.log"
+            ),
+            None
+        );
+        let resolved = resolve_workspace_dir("file:///C:/Users/dev/my-app/widget.html");
+        assert_eq!(resolved.as_deref(), Some(r"C:\Users\dev\my-app"));
+        assert!(!resolved.unwrap().ends_with("widget.html"));
     }
 }
