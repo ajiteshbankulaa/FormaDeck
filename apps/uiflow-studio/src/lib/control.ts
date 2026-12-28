@@ -42,6 +42,23 @@ export function stopManaged(id?: string) {
   return invoke<number>("stop_managed", { id: id ?? null });
 }
 
+const NON_BLOCKING_GREETINGS = [
+  "how can i help",
+  "what can i help",
+  "how may i help",
+  "anything else i can",
+  "anything else you",
+  "what would you like to work on",
+  "what should we work on",
+  "let me know if you need",
+  "let me know if there",
+  "let me know if you'd like",
+  "feel free to",
+  "ready to help",
+  "what's next",
+  "what would you like to do",
+];
+
 const QUESTION_PHRASES = [
   "which option",
   "would you like",
@@ -75,8 +92,9 @@ export function looksLikeQuestion(text: string): boolean {
     .filter(Boolean)
     .slice(-5);
   for (const line of tail) {
-    if (line.includes("?") || line.includes("？")) return true;
     const lower = line.toLowerCase();
+    if (NON_BLOCKING_GREETINGS.some((phrase) => lower.includes(phrase))) continue;
+    if (line.includes("?") || line.includes("？")) return true;
     if (QUESTION_PHRASES.some((phrase) => lower.includes(phrase))) return true;
   }
   return false;

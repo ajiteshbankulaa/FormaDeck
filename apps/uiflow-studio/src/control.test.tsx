@@ -119,4 +119,6 @@ it("never routes an error or non-resumable answer as a question", () => {
   expect(outcome(true, "Next? ", true)).toBe("question");
   expect(outcome(true, "Which option?\n1. Keep\n2. Split", true)).toBe("question");
   expect(outcome(true, "Done.\n```ts\nconst x = a ? b : c;\n```\nAll tests passed.", true)).toBe("complete");
+  expect(outcome(true, "I'm online and ready! How can I help you with **UIFlow**?", true)).toBe("complete");
+  expect(outcome(true, "Done! Let me know if you need anything else?", true)).toBe("complete");
 });

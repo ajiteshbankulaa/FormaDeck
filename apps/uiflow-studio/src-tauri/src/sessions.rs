@@ -202,6 +202,22 @@ pub fn looks_like_question(text: &str) -> bool {
     if tail.is_empty() {
         return false;
     }
+    let non_blocking = [
+        "how can i help",
+        "what can i help",
+        "how may i help",
+        "anything else i can",
+        "anything else you",
+        "what would you like to work on",
+        "what should we work on",
+        "let me know if you need",
+        "let me know if there",
+        "let me know if you'd like",
+        "feel free to",
+        "ready to help",
+        "what's next",
+        "what would you like to do",
+    ];
     let phrases = [
         "which option",
         "would you like",
@@ -213,10 +229,13 @@ pub fn looks_like_question(text: &str) -> bool {
         "do you want",
     ];
     for line in tail {
+        let lower = line.to_lowercase();
+        if non_blocking.iter().any(|g| lower.contains(g)) {
+            continue;
+        }
         if line.contains('?') || line.contains('？') {
             return true;
         }
-        let lower = line.to_lowercase();
         if phrases.iter().any(|p| lower.contains(p)) {
             return true;
         }
@@ -1496,6 +1515,22 @@ mod tests {
             extract_latest_from_jsonl(answered_tail, "Antigravity");
         assert!(!needs_reply2);
         assert!(choices2.is_empty());
+    }
+
+    #[test]
+    fn ignores_polite_greeting_and_signoff_questions() {
+        assert!(!looks_like_question(
+            "I'm online and ready! How can I help you with **UIFlow**?"
+        ));
+        assert!(!looks_like_question(
+            "Done! Let me know if you need anything else?"
+        ));
+        assert!(!looks_like_question(
+            "All set. What would you like to work on next?"
+        ));
+        assert!(looks_like_question(
+            "Should I migrate the database or keep SQLite?"
+        ));
     }
 
     #[test]
