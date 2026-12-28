@@ -445,4 +445,61 @@ describe("FormaDeck Edge Command Rail", () => {
       "Which platforms?: Web, Desktop\nNote: Prioritize Windows",
     );
   });
+
+  it("groups tool entries into collapsible actions and formats user/assistant transcript messages", async () => {
+    const { ChatDetailView } = await import("./components/rail/ChatDetailView");
+    const { createRef } = await import("react");
+    const { vi } = await import("vitest");
+
+    render(
+      <ChatDetailView
+        theme={{
+          borderCls: "",
+          divideCls: "",
+          mutedCls: "",
+          subtleBg: "",
+          hoverBg: "",
+          accentText: "",
+          accentLine: "",
+        }}
+        activeProjectName="UIFlow"
+        chatTarget="antigravity"
+        activeThread={undefined}
+        selectedSession={{
+          source: "Antigravity",
+          sessionId: "cadb5b9",
+          shortId: "cadb5b9",
+          projectPath: "C:/dev/UIFlow",
+          projectName: "UIFlow",
+          status: "idle",
+          summary: "Done",
+          lastMessage: "Done",
+          needsReply: false,
+          resumableCli: null,
+          updatedSecsAgo: 1,
+          updatedAtMs: Date.now(),
+          transcriptPath: null,
+        }}
+        transcript={[
+          { role: "user", text: "Fix the reader", time: "21:52:00" },
+          { role: "tool", text: "Applied 2 edits in adapters.rs", time: "21:52:08" },
+          { role: "tool", text: "Applied 2 edits in daemon.ts", time: "21:52:19" },
+          { role: "assistant", text: "All **fixed** now.", time: "21:52:48" },
+        ]}
+        transcriptLoading={false}
+        onBack={vi.fn()}
+        onNewThread={vi.fn()}
+        onDeleteThread={vi.fn()}
+        onStopRun={vi.fn()}
+        onResumeExternal={vi.fn()}
+        chatEndRef={createRef()}
+      />,
+    );
+
+    expect(screen.getByText(/You · 21:52:00/)).toBeVisible();
+    expect(screen.getByText(/Antigravity · 21:52:48/)).toBeVisible();
+    expect(screen.getByText("2 actions")).toBeVisible();
+    expect(screen.getByText("fixed")).toBeVisible();
+    expect(screen.queryByText("GENERIC")).not.toBeInTheDocument();
+  });
 });

@@ -1424,10 +1424,10 @@ pub fn read_session_file(
         return Err("Session path is outside allowed user and custom folders.".to_string());
     }
 
-    let tail = read_tail(&canon, 48 * 1024)
+    let tail = read_tail(&canon, 128 * 1024)
         .ok_or_else(|| "Could not read session file.".to_string())?;
     if ext == "jsonl" {
-        return Ok(crate::bridge::parse_transcript_tail(&tail, 16));
+        return Ok(crate::bridge::parse_transcript_tail(&tail, 24));
     }
     if ext == "json" {
         if let Ok(val) = serde_json::from_str::<Value>(&tail) {

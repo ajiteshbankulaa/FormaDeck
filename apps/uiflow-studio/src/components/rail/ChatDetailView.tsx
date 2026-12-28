@@ -27,6 +27,28 @@ interface ChatDetailViewProps {
   chatEndRef: RefObject<HTMLDivElement | null>;
 }
 
+type TranscriptGroup =
+  | { kind: "message"; entry: SessionTranscriptEntry }
+  | { kind: "tools"; entries: SessionTranscriptEntry[] };
+
+function groupTranscriptEntries(entries: SessionTranscriptEntry[]): TranscriptGroup[] {
+  const groups: TranscriptGroup[] = [];
+  for (const entry of entries) {
+    const isChat = entry.role === "user" || entry.role === "assistant";
+    if (isChat) {
+      groups.push({ kind: "message", entry });
+    } else {
+      const prev = groups[groups.length - 1];
+      if (prev && prev.kind === "tools") {
+        prev.entries.push(entry);
+      } else {
+        groups.push({ kind: "tools", entries: [entry] });
+      }
+    }
+  }
+  return groups;
+}
+
 export function ChatDetailView({
   theme,
   activeProjectName,
@@ -191,21 +213,62 @@ export function ChatDetailView({
                 text={selectedSession!.lastMessage || selectedSession!.summary || "No transcript messages yet."}
               />
             ) : (
-              transcript.map((entry, idx) => (
-                <div key={`${idx}-${entry.time}`} className={cn("message", entry.role === "user" && "user")}>
-                  <div className="message-meta">
-                    {entry.role}
-                    {entry.time ? ` · ${entry.time}` : ""}
+              groupTranscriptEntries(transcript).map((group, idx) => {
+                if (group.kind === "tools") {
+                  const count = group.entries.length;
+                  const lastTool = group.entries[count - 1];
+                  return (
+                    <details
+                      key={`tools-${idx}`}
+                      className="my-1.5 rounded-lg border border-[var(--fd-border)] bg-[var(--fd-surface)] px-2.5 py-1.5 text-[11.5px]"
+                    >
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 select-none">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="fd-pill shrink-0 px-1.5 py-0.5 text-[10.5px] font-medium">
+                            {count === 1 ? "1 action" : `${count} actions`}
+                          </span>
+                          {lastTool?.text ? (
+                            <span className={cn("truncate text-[11px]", mutedCls)}>
+                              {lastTool.text}
+                            </span>
+                          ) : null}
+                        </span>
+                        <Icon name="chevronRight" className="h-3 w-3 shrink-0 opacity-60" />
+                      </summary>
+                      <ul className="mt-2 space-y-1 border-t border-[var(--fd-border)] pt-1.5 font-mono text-[10.5px] leading-snug">
+                        {group.entries.map((step, sIdx) => (
+                          <li key={`step-${idx}-${sIdx}`} className="flex items-start justify-between gap-2">
+                            <span className="min-w-0 break-words">
+                              <span className={cn("mr-1.5 font-semibold", mutedCls)}>{step.role}</span>
+                              <span className="opacity-90">{step.text}</span>
+                            </span>
+                            {step.time ? (
+                              <span className={cn("shrink-0 opacity-70", mutedCls)}>{step.time}</span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  );
+                }
+                const { entry } = group;
+                const isUser = entry.role === "user";
+                return (
+                  <div key={`msg-${idx}-${entry.time}`} className={cn("message", isUser && "user")}>
+                    <div className="message-meta">
+                      {isUser ? "You" : selectedSession!.source}
+                      {entry.time ? ` · ${entry.time}` : ""}
+                    </div>
+                    <div className="message-body">
+                      {isUser ? (
+                        <pre className="user-pre">{entry.text}</pre>
+                      ) : (
+                        <MarkdownText text={entry.text} />
+                      )}
+                    </div>
                   </div>
-                  <div className="message-body">
-                    {entry.role === "user" ? (
-                      <pre className="user-pre">{entry.text}</pre>
-                    ) : (
-                      <MarkdownText text={entry.text} />
-                    )}
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         ) : !activeThread || activeThread.messages.length === 0 ? (

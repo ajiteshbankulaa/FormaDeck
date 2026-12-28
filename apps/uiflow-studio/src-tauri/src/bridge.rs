@@ -1827,7 +1827,67 @@ pub fn git_commit_all(repo_root: Option<String>, message: String) -> Result<Stri
     Ok(format!("Committed: {}", truncate_inline(msg, 60)))
 }
 
-/// Parse the tail of an Antigravity or Codex JSONL transcript into recent entries.
+fn strip_created_completed_prefix(raw: &str) -> (&str, Option<String>) {
+    let mut rest = raw.trim_start();
+    let mut extracted_time: Option<String> = None;
+    for prefix in ["Created At:", "Completed At:"] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            let after = after.trim_start();
+            let end = after
+                .find(|c: char| c.is_whitespace())
+                .unwrap_or(after.len());
+            let ts = &after[..end];
+            if extracted_time.is_none() {
+                if let Some(t_idx) = ts.find('T') {
+                    let t: String = ts[t_idx + 1..].chars().take(8).collect();
+                    if !t.is_empty() {
+                        extracted_time = Some(t);
+                    }
+                }
+            }
+            rest = after[end..].trim_start();
+        }
+    }
+    (rest, extracted_time)
+}
+
+fn truncate_multiline(text: &str, max_chars: usize) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn extract_content_blocks_text(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(arr) = val.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if item.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        parts.push(t);
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n\n"));
+        }
+    }
+    None
+}
+
+/// Parse the tail of an Antigravity, Codex, or Claude JSONL transcript into clean, readable entries.
 pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTranscriptEntry> {
     let mut entries: Vec<SessionTranscriptEntry> = Vec::new();
     for line in tail.lines() {
@@ -1843,20 +1903,60 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        if matches!(kind, "session_meta" | "turn_context") {
+        let source = val
+            .pointer("/source")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if matches!(
+            kind,
+            "session_meta"
+                | "turn_context"
+                | "token_count"
+                | "usage"
+                | "heartbeat"
+                | "SYSTEM_MESSAGE"
+                | "CONTEXT_SUMMARY"
+        ) || source == "SYSTEM"
+        {
             continue;
         }
-        let role = val
+
+        let explicit_role = val
             .pointer("/role")
             .and_then(Value::as_str)
             .or_else(|| val.pointer("/payload/role").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
+            .or_else(|| val.pointer("/message/role").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim();
+        let tool_name = val
+            .pointer("/tool_name")
+            .and_then(Value::as_str)
             .or_else(|| val.pointer("/tool").and_then(Value::as_str))
-            .or(if !kind.is_empty() { Some(kind) } else { None })
-            .unwrap_or("step")
-            .trim()
-            .to_string();
-        let raw_text = val
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let role = if kind == "USER_INPUT" || source == "USER_EXPLICIT" || explicit_role == "user" {
+            "user".to_string()
+        } else if kind == "PLANNER_RESPONSE"
+            || source == "MODEL" && kind != "GENERIC"
+            || matches!(explicit_role, "assistant" | "model" | "agent_message")
+        {
+            "assistant".to_string()
+        } else if kind == "GENERIC" {
+            tool_name.unwrap_or("tool").to_string()
+        } else if !explicit_role.is_empty() {
+            explicit_role.to_string()
+        } else if let Some(tn) = tool_name {
+            tn.to_string()
+        } else if !kind.is_empty() {
+            kind.to_string()
+        } else {
+            "step".to_string()
+        };
+
+        let is_chat = role == "user" || role == "assistant";
+        let raw_text_owned: Option<String> = val
             .pointer("/toolSummary")
             .and_then(Value::as_str)
             .or_else(|| val.pointer("/args/toolSummary").and_then(Value::as_str))
@@ -1866,15 +1966,48 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .or_else(|| val.pointer("/message").and_then(Value::as_str))
             .or_else(|| val.pointer("/content").and_then(Value::as_str))
             .or_else(|| val.pointer("/text").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool_name").and_then(Value::as_str))
-            .or_else(|| val.pointer("/tool").and_then(Value::as_str));
-        let Some(text_raw) = raw_text else {
+            .map(str::to_string)
+            .or_else(|| val.pointer("/message/content").and_then(extract_content_blocks_text))
+            .or_else(|| val.pointer("/payload/content").and_then(extract_content_blocks_text))
+            .or_else(|| val.pointer("/content").and_then(extract_content_blocks_text))
+            .or_else(|| tool_name.map(str::to_string));
+
+        let Some(text_raw) = raw_text_owned else {
             continue;
         };
-        let text = truncate_inline(text_raw, 180);
+        if text_raw.contains("<SYSTEM_MESSAGE>")
+            || text_raw.contains("The following is a <SYSTEM_MESSAGE>")
+            || text_raw.contains("[plan review]")
+            || text_raw.contains("[plan review due]")
+        {
+            continue;
+        }
+
+        let (cleaned, prefix_time) = if !is_chat || kind == "GENERIC" {
+            strip_created_completed_prefix(&text_raw)
+        } else {
+            (text_raw.trim(), None)
+        };
+        if !is_chat || kind == "GENERIC" {
+            let trimmed_clean = cleaned.trim();
+            if trimmed_clean.is_empty()
+                || trimmed_clean.eq_ignore_ascii_case("ok")
+                || trimmed_clean.starts_with("Tool is running as a background task")
+                || trimmed_clean.starts_with("Showing lines ")
+            {
+                continue;
+            }
+        }
+
+        let text = if is_chat {
+            truncate_multiline(cleaned, 1400)
+        } else {
+            truncate_inline(cleaned, 140)
+        };
         if text.is_empty() || matches!(text.as_str(), "session_meta" | "turn_context") {
             continue;
         }
+
         let time = val
             .pointer("/timestamp")
             .and_then(Value::as_str)
@@ -1882,10 +2015,14 @@ pub fn parse_transcript_tail(tail: &str, max_entries: usize) -> Vec<SessionTrans
             .unwrap_or("")
             .trim()
             .to_string();
-        let short_time = if let Some(t_idx) = time.find('T') {
-            time[t_idx + 1..].chars().take(8).collect()
+        let short_time = if !time.is_empty() {
+            if let Some(t_idx) = time.find('T') {
+                time[t_idx + 1..].chars().take(8).collect()
+            } else {
+                time.chars().take(8).collect()
+            }
         } else {
-            time.chars().take(8).collect()
+            prefix_time.unwrap_or_default()
         };
         if let Some(last) = entries.last() {
             if last.role == role && last.text == text {
@@ -2157,6 +2294,28 @@ mod tests {
         assert_eq!(parsed[1].text, "Updated CommandRail");
         assert_eq!(parsed[2].role, "assistant");
         assert_eq!(parsed[2].text, "All checks passing");
+    }
+
+    #[test]
+    fn parse_transcript_tail_cleans_antigravity_generic_and_system_noise() {
+        let raw = concat!(
+            "{\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"The following is a <SYSTEM_MESSAGE> noise\"}\n",
+            "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"Clean up the viewer\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:16-05:00 Completed At: 2026-12-27T21:52:42-05:00 OK\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:48-05:00 Tool is running as a background task with task id: abc\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:53:28-05:00 Completed At: 2026-12-27T21:53:28-05:00 Showing lines 1-20 of 50\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"GENERIC\",\"content\":\"Created At: 2026-12-27T21:52:08-05:00 Completed At: 2026-12-27T21:52:10-05:00 Applied 2 edits in adapters.rs\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"Done!\\n\\n- Cleaned logs\\n- Grouped tools\"}\n"
+        );
+        let parsed = parse_transcript_tail(raw, 10);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "user");
+        assert_eq!(parsed[0].text, "Clean up the viewer");
+        assert_eq!(parsed[1].role, "tool");
+        assert_eq!(parsed[1].text, "Applied 2 edits in adapters.rs");
+        assert_eq!(parsed[1].time, "21:52:08");
+        assert_eq!(parsed[2].role, "assistant");
+        assert!(parsed[2].text.contains("\n\n- Cleaned logs\n- Grouped tools"));
     }
 
     #[test]
